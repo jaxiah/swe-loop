@@ -42,7 +42,7 @@ swe-loop/
 │   └── loop.sh / loop.nu / loop.ps1
 └── tests/
     ├── install.sh / install.nu / install.ps1
-    └── smoke.sh
+    └── smoke.sh / smoke.nu / smoke.ps1
 ```
 
 - `DESIGN.md` and `DESIGN_zh.md` are complete parallel explanations of the architecture, rationale, protocol, limitations and experiment method. 两份 DESIGN 是完整的中英文设计说明.
