@@ -114,6 +114,8 @@ Read `questions/`, `notes/` and `progress/` when convenient. The Planner can sum
 
 The optional `STOP.md` file is the only explicit stop signal. Either human or agent can create it with a reason. The launcher checks existence before each new invocation. It does not kill a currently running agent. Wait for the current loop to exit (or use OS controls in an emergency), inspect changes, resolve the reason, remove the file if authorized, and rerun with a new finite budget. If the child process fails or the budget is exhausted, inspect the actual state before rerunning. No automatic wakeup, timeout, retries or recovery is supplied.
 
+All three launchers write a result line to stderr after each child returns and a batch summary on a normal stop or child failure. For example, a child that requests review on the last allowed call produces `[swe-loop] batch used=1/1 reason=stop_file`. The reasons are `backend_error` (nonzero child exit), `stop_file` (inspect STOP.md) and `budget` (no calls left), in that priority order. A pre-existing stop consumes zero calls. Elapsed seconds are approximate. Setup errors and externally interrupted processes can leave incomplete logs. A summary describes execution only. Acceptance still requires reviewing the artifacts.
+
 `STOP.md` 用于声称完成等待验收, 全局阻塞或人工暂停. 它只阻止下一次 Session 启动, 不强制中断当前进程. 原 Loop 退出并处理原因后, 由 Human/Planner 移除文件, 使用新预算重新启动. 预算耗尽或进程失败也应检查实际状态. Agent 自称完成并不代表验收通过.
 
 ## 5. Test status / 测试状态

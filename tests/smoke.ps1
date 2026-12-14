@@ -13,6 +13,19 @@ $calls = Join-Path $task 'calls'
 function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total) {
     $output = & $pwsh -NoProfile -File $launcher $Budget $pwsh -NoProfile -File $mock $checkout $task $Mode --model 'model with spaces' 2>&1
     if ($LASTEXITCODE -ne $Code) { throw "Unexpected exit $LASTEXITCODE for $Mode. $output" }
+    $report = switch ($Mode) {
+        budget { '3/3 reason=budget' }
+        preexisting { '0/4 reason=stop_file' }
+        stop { "1/$Budget reason=stop_file" }
+        failure { '1/4 reason=backend_error' }
+    }
+    if ($report -and "[swe-loop] batch used=$report" -notin [string[]]$output) {
+        throw "Unexpected report for $Mode. $output"
+    }
+    if ($Mode -in 'budget','stop','failure' -and
+        -not ($output -match "result invocation=1/$Budget exit=$Code elapsed_s=[0-9]+$")) {
+        throw "Missing child result for $Mode"
+    }
     $ids = @(Get-Content -LiteralPath $calls)
     if ($ids.Count -ne $Total -or @($ids | Sort-Object -Unique).Count -ne $Total) {
         throw "Unexpected process count for $Mode"
@@ -43,8 +56,10 @@ if ($mode -eq 'failure') { exit 7 }
     Test-Invocation restart 2 0 6
     Test-Invocation failure 4 7 7
     Test-Invocation invalid 0 2 7
+    Test-Invocation stop 1 0 8
+    Remove-Item -LiteralPath $stop
     Remove-Item -LiteralPath "$task/loop.md"
-    Test-Invocation missing 1 1 7
+    Test-Invocation missing 1 1 8
 } finally {
     if ((Split-Path -Parent $base) -eq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
         (Split-Path -Leaf $base) -match '^swe-smoke-[0-9a-f]{32}$') {

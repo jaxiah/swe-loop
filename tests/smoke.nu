@@ -5,6 +5,19 @@ def invoke [task: string, mode: string, budget: int, code: int, count: int] {
     let mock = ($task | path join mock.nu)
     let result = (run-external -- $nu.current-exe -n $launcher $budget $nu.current-exe -n $mock $task $mode --model 'model with spaces' | complete)
     if $result.exit_code != $code { error make $"Unexpected exit for ($mode): ($result.exit_code) ($result.stderr)" }
+    let report = match $mode {
+        budget => '3/3 reason=budget'
+        preexisting => '0/4 reason=stop_file'
+        stop => $"1/($budget) reason=stop_file"
+        failure => '1/4 reason=backend_error'
+        _ => ''
+    }
+    if $report != '' and $"[swe-loop] batch used=($report)" not-in ($result.stderr | lines) {
+        error make $"Unexpected report for ($mode): ($result.stderr)"
+    }
+    if $mode in [budget stop failure] and $"result invocation=1/($budget) exit=($code) elapsed_s=" not-in $result.stderr {
+        error make $"Missing child result for ($mode)"
+    }
     let calls = (open --raw ($task | path join calls) | lines)
     if ($calls | length) != $count or ($calls | uniq | length) != $count {
         error make $"Unexpected process count for ($mode)"
@@ -36,8 +49,10 @@ def --wrapped main [task: string, mode: string, ...argv: string] {
     invoke $task restart 2 0 6
     invoke $task failure 4 7 7
     invoke $task invalid 0 1 7
+    invoke $task stop 1 0 8
+    rm --permanent $stop
     rm --permanent ($task | path join loop.md)
-    invoke $task missing 1 1 7
+    invoke $task missing 1 1 8
 }
 let tmp = (mktemp -d)
 try { suite $tmp } catch {|err|

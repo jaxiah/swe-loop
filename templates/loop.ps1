@@ -12,21 +12,34 @@ $task = $PSScriptRoot
 $agent = $args[1]
 $backendArgs = @($args | Select-Object -Skip 2)
 $protocol = Join-Path $task 'loop.md'
+$stop = Join-Path $task 'STOP.md'
 Push-Location -LiteralPath (Join-Path $task '../../..')
 try {
     for ($i = 1; $i -le $budget; $i++) {
-        if (Test-Path -LiteralPath (Join-Path $task 'STOP.md')) { break }
+        if (Test-Path -LiteralPath $stop) {
+            [Console]::Error.WriteLine("[swe-loop] batch used=$($i-1)/$budget reason=stop_file")
+            exit 0
+        }
         $promptText = "Task workspace: $task" + "`n`n" + [IO.File]::ReadAllText($protocol)
         [Console]::Error.WriteLine("[swe-loop] invocation $i/$budget")
         $command = Get-Command -Name $agent -CommandType Application,ExternalScript -ErrorAction Stop | Select-Object -First 1
+        $clock = [Diagnostics.Stopwatch]::StartNew()
         if ($command.CommandType -eq 'ExternalScript') {
             # npm may expose a .ps1 shim. Keep it outside the launcher's process.
             & pwsh -NoProfile -File $command.Source @backendArgs $promptText
         } else {
             & $command.Source @backendArgs $promptText
         }
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $code = $LASTEXITCODE
+        $seconds = [Math]::Floor($clock.Elapsed.TotalSeconds)
+        [Console]::Error.WriteLine("[swe-loop] result invocation=$i/$budget exit=$code elapsed_s=$seconds")
+        if ($code -ne 0) {
+            [Console]::Error.WriteLine("[swe-loop] batch used=$i/$budget reason=backend_error")
+            exit $code
+        }
     }
+    $reason = if (Test-Path -LiteralPath $stop) { 'stop_file' } else { 'budget' }
+    [Console]::Error.WriteLine("[swe-loop] batch used=$budget/$budget reason=$reason")
 } finally {
     Pop-Location
 }
