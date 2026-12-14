@@ -11,9 +11,15 @@ cp "$root/templates/"loop.{md,sh,nu} "$TASK/"
 # Use a mock that checks working directory, argument boundaries and local prompt.
 cat > "$base/mock.sh" <<'MOCK'
 set -eu
-[[ "$PWD" == "$CHECKOUT" ]]
+[[ "$PWD" -ef "$CHECKOUT" ]]
 [[ $# == 3 && $1 == --model && $2 == 'model with spaces' ]]
-[[ "$3" == "Task workspace: $TASK"$'\n\n'* ]]
+# On Git Bash, Nu emits a native Windows path while MSYS converts the
+# exported TASK to forward slashes. Compare equivalent spellings only.
+expected="$TASK"
+if [[ "${RUNNER_NAME:-}" == Nushell ]] && command -v cygpath >/dev/null; then
+    expected=$(cygpath -w "$TASK")
+fi
+[[ "$3" == "Task workspace: $expected"$'\n\n'* ]]
 [[ "$3" == *'local protocol marker'* ]]
 printf '%s\n' "$$" >> "$TASK/calls"
 case "${MODE:-normal}" in
@@ -26,6 +32,7 @@ cd "$base/elsewhere"
 
 check_launcher() {
     local name=$1; shift
+    export RUNNER_NAME="$name"
     local -a launcher=("$@")
     unset MODE || true
     rm -f "$TASK/calls" "$TASK/STOP.md"
