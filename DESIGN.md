@@ -106,22 +106,25 @@ The boundaries are intentional. The Planner is harness-aware and task/project-aw
 
 ## 4. Installation and workspace layout
 
-For Codex, run `./install.ps1` in the source checkout to install the control plane as the user-level `$swe-loop` skill. It contains the Planner, full designs and execution templates. The Planner copies templates from the skill directory. Execution sessions need only the project and local task workspace. Refresh the installed copy with `./install.ps1 -Update` after source changes. Existing tasks retain their copies. The source layout below supports manual deployment.
+For Codex, run `bash install.sh`, `nu install.nu` or `pwsh -File install.ps1` in the source checkout to install the control plane as the user-level `$swe-loop` skill. It contains the Planner, full designs and execution templates. The Planner copies templates from the skill directory. Execution sessions need only the project and local task workspace. For updates use `--update` in Bash or Nu and `-Update` in PowerShell. Existing tasks retain their copies. The source layout below supports manual deployment.
 
 The global harness directory is a library of instructions and templates for the Control Plane (a different installation path is fine):
 
 ```text
 ~/.swe-loop/
+├── SKILL.md
+├── agents/openai.yaml
+├── install.sh / install.nu / install.ps1
 ├── README.md
 ├── DESIGN.md
 ├── DESIGN_zh.md
 ├── planner.md
 ├── templates/
 │   ├── loop.md
-│   ├── loop.sh
-│   └── loop.nu
+│   └── loop.sh / loop.nu / loop.ps1
 └── tests/
-    └── smoke.sh
+    ├── install.sh / install.nu / install.ps1
+    └── smoke.sh / smoke.nu / smoke.ps1
 ```
 
 The Planner creates an executable workspace under the actual project checkout:
@@ -134,7 +137,7 @@ project/
     └── tasks/
         ├── task-a/
         │   ├── loop.md          # copied local protocol
-        │   ├── loop.nu          # and/or loop.sh, copied launcher
+        │   ├── loop.nu          # or loop.sh or loop.ps1, copied launcher
         │   ├── instructions/    # human-authorized guidance
         │   │   └── 01-goal.md
         │   ├── questions/
@@ -280,7 +283,7 @@ for ((i=1; i<=n; i++)); do
 done
 ```
 
-The bundled Bash/Nushell launchers add minimal argument validation, working-directory resolution, invocation numbering on stderr, and stop on a nonzero child exit. The command line following `N` is the executable and its arguments; the prompt is appended as a single final argument. Use e.g. `bash .swe-loop/tasks/task-a/loop.sh 10 claude -p` or `nu .swe-loop/tasks/task-a/loop.nu 10 codex exec --sandbox workspace-write`. Model and permission arguments are passed through. Select an appropriate trusted CLI and least sufficient permissions. If a provider requires different prompt syntax, edit the local launcher or supply a simple wrapper. No backend manager, JSON config, eval of shell strings, automatic resume or role-specific scheduling is present.
+The bundled Bash/Nushell/PowerShell 7 launchers add minimal argument validation, working-directory resolution, invocation numbering on stderr, and stop on a nonzero child exit. The command line following `N` is the executable and its arguments; the prompt is appended as a single final argument. Use e.g. `bash .swe-loop/tasks/task-a/loop.sh 10 claude -p` or `nu .swe-loop/tasks/task-a/loop.nu 10 codex exec --sandbox workspace-write`. Model and permission arguments are passed through. Select an appropriate trusted CLI and least sufficient permissions. If a provider requires different prompt syntax, edit the local launcher or supply a simple wrapper. No backend manager, JSON config, eval of shell strings, automatic resume or role-specific scheduling is present.
 
 `N` counts attempted agent invocations in this batch; it is not a measure of work, a cost/time/turn limit or a completion condition. A subsequent run starts a new budget, not a continuation of a chat. The printed counter resets; historical progress lives in uniquely named files, not the counter. Set per-session limits with the CLI or OS if needed. A session that never exits can stall the batch; no timeout or process-tree manager is built in. Logs are ordinary terminal output unless the user elects to capture them. The launcher does not perform the original slide's omitted record/commit/sync operations; recording is part of the agent protocol, and any Git operation must respect explicit instructions.
 
@@ -336,7 +339,7 @@ Workspace state isolation is distinct from code isolation. Do not run concurrent
 |---|---|---|
 | Finite iteration budget | Shell `for` loop | Counts invocations only |
 | Early stop | Shell tests `STOP.md` at boundaries | Not an immediate interrupt |
-| Process failure | Bash fail-fast / Nu exit check | No semantic failure detection |
+| Process failure | Bash fail-fast / Nu and pwsh exit checks | No semantic failure detection |
 | Fresh invocation | New external CLI process per iteration | Backend flags/config can change semantics |
 | State recovery | Task-local files and prompt | No schema/required-field validator |
 | Human authority | Planner/agent protocol and actual CLI permissions | No hard approval gate or ACL |
@@ -381,6 +384,6 @@ Change one relevant mechanism at a time when possible, measure before/after, and
 
 ## 12. Implementation status and provenance
 
-The package implements a task-local `loop.md`, Bash and Nushell launchers, a Planner protocol and documentation. It is an independent implementation inspired by Chen Lequn's disclosed mechanism, not a reproduction of his unpublished implementation. The only programmatic control beyond invocation mechanics and a finite budget is the small stop/fail convention. The human/Planner creates workspaces rather than a task-management application. See `README.md` for invocation and smoke-test status. Validate the real CLI, permission behavior, Nushell/Windows environment and task quality locally before allocating substantial budgets.
+The package implements a task-local `loop.md`, Bash, Nushell and PowerShell 7 launchers, a Planner protocol and documentation. It is an independent implementation inspired by Chen Lequn's disclosed mechanism, not a reproduction of his unpublished implementation. The only programmatic control beyond invocation mechanics and a finite budget is the small stop/fail convention. The human/Planner creates workspaces rather than a task-management application. See `README.md` for invocation and smoke-test status. Validate the real CLI, permission behavior, Nushell/Windows environment and task quality locally before allocating substantial budgets.
 
 CLI reference links for local compatibility checks: [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference), [Codex CLI reference](https://developers.openai.com/codex/cli/reference), [Nushell external commands](https://www.nushell.sh/book/running_externals.html), [Nushell custom commands](https://www.nushell.sh/book/custom_commands), [Nushell path self](https://www.nushell.sh/commands/docs/path_self.html). CLI options may change. Choose a real backend that supports the noninteractive fresh-session contract. The shell protocol has no dependency on these websites at runtime.

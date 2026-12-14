@@ -10,39 +10,38 @@ swe-loop combines an interactive Human + Planner Control Plane with the simple, 
 
 ### Codex Planner Skill
 
-Run from this repository in PowerShell. 仅在控制端运行安装命令。
+Choose the shell you use. Run one installer from the repository root. 三套脚本各自独立，选择当前环境对应的一行即可。
 
-```powershell
-./install.ps1
-# After changing this checkout
-./install.ps1 -Update
-```
+| Shell | Install / 安装 | Update / 升级 | Custom skills parent / 自定义父目录 |
+|---|---|---|---|
+| Bash | `bash install.sh` | `bash install.sh --update` | `--skills-dir DIR` |
+| Nushell | `nu install.nu` | `nu install.nu --update` | `--skills-dir DIR` |
+| PowerShell 7 | `pwsh -NoProfile -File install.ps1` | `pwsh -NoProfile -File install.ps1 -Update` | `-SkillsDir DIR` |
 
-The installer copies the skill entry point, UI metadata, planner, both designs and three templates under `$CODEX_HOME/skills/swe-loop` (default `~/.codex/skills/swe-loop`). Use `-SkillsDir <directory>` to choose a skills parent. An identical install is a no-op. Updates check the installed hashes and refuse to overwrite unmanaged or locally edited files. Existing task copies stay pinned. Installation makes no network calls.
+The installer copies the skill entry point, UI metadata, planner, both designs, the local protocol and all three launchers under `$CODEX_HOME/skills/swe-loop` (default `~/.codex/skills/swe-loop`). An identical install is a no-op. Updates check the installed hashes and refuse to overwrite unmanaged or locally edited files. Existing task copies stay pinned. The three shells share the same manifest. Updates preserve the installed directory, stage and verify files, then replace changed files with rollback on failure. Installation makes no network calls. Bash uses standard utilities and either `sha256sum` or `shasum`.
 
 在目标项目的新会话中输入 `$swe-loop 和我讨论这项任务，确认验收方式、执行模型和预算后再开始。` Planner 从 Skill 读取整体设计，将授权内容写入目标项目。执行会话只接收任务目录路径和本地的 `loop.md`，通过文件读取指令、进度与工程证据。升级 Skill 不会修改已有任务。若同一 CLI 自动发现全局 Skills，可在调用执行端时禁用该 Skill 或使用独立配置。协议本身不提供文件访问隔离。
 
 ### Manual use / 手动使用
 
-Extract the `swe-loop/` directory anywhere accessible to your interactive Planner, for example `~/.swe-loop/`. Manual use needs no installation command. Use Bash or a recent Nushell and an already installed, authenticated noninteractive coding-agent CLI. Keep this directory separate from the actual project-local `.swe-loop/` state.
+Extract the `swe-loop/` directory anywhere accessible to your interactive Planner, for example `~/.swe-loop/`. Manual use needs no installation command. Use Bash, a recent Nushell or PowerShell 7 and an already installed, authenticated noninteractive coding-agent CLI. Keep this directory separate from the actual project-local `.swe-loop/` state.
 
-解压到高能力 Planner 能访问的位置, 例如 `~/.swe-loop/`. 不需要安装 Python Runtime 或第三方库. 运行依赖 Bash 或较新的 Nushell, 以及已经安装并完成认证的 Coding Agent CLI. 全局模板目录与项目内 `.swe-loop/` 是不同位置.
+解压到高能力 Planner 能访问的位置, 例如 `~/.swe-loop/`. 不需要安装 Python Runtime 或第三方库. 运行依赖 Bash、较新的 Nushell 或 PowerShell 7, 以及已经安装并完成认证的 Coding Agent CLI. 全局模板目录与项目内 `.swe-loop/` 是不同位置.
 
 ```text
 swe-loop/
 ├── SKILL.md
 ├── agents/openai.yaml
-├── install.ps1
+├── install.sh / install.nu / install.ps1
 ├── README.md
 ├── DESIGN.md
 ├── DESIGN_zh.md
 ├── planner.md
 ├── templates/
 │   ├── loop.md
-│   ├── loop.sh
-│   └── loop.nu
+│   └── loop.sh / loop.nu / loop.ps1
 └── tests/
-    ├── install.ps1
+    ├── install.sh / install.nu / install.ps1
     └── smoke.sh
 ```
 
@@ -92,7 +91,14 @@ bash .swe-loop/tasks/task-a/loop.sh 10 claude -p
 bash .swe-loop/tasks/task-a/loop.sh 10 codex exec --sandbox workspace-write
 ```
 
-Use one command per run, not both. These are examples of CLI invocation, not tested end-to-end model configurations. Add the model and permission arguments supported by your installed CLI before the appended prompt; avoid resume/continue flags. Configure sufficient permissions for unattended task-local file edits and authorized tests, without bypassing safety controls. Check `claude --help`, `codex exec --help` and your own CLI policy. If needed, adapt the local script or wrap a different noninteractive backend. A recent Nushell (e.g. 0.117 series) is recommended for wrapped arguments and `path self`.
+### PowerShell 7 (Windows, Linux, macOS)
+
+```powershell
+pwsh -NoProfile -File .swe-loop/tasks/task-a/loop.ps1 10 claude -p
+pwsh -NoProfile -File .swe-loop/tasks/task-a/loop.ps1 10 codex exec --sandbox workspace-write
+```
+
+Choose one command per run. These are examples of CLI invocation, not tested end-to-end model configurations. Add the model and permission arguments supported by your installed CLI before the appended prompt; avoid resume/continue flags. Configure sufficient permissions for unattended task-local file edits and authorized tests, without bypassing safety controls. Check `claude --help`, `codex exec --help` and your own CLI policy. If needed, adapt the local script or wrap a different noninteractive backend. A recent Nushell (e.g. 0.117 series) is recommended for wrapped arguments and `path self`.
 
 每次运行选择一个 Launcher 和 Backend. 上述命令中的 `N=10` 是最多 10 次新的非交互式 Session, 不是 Tool Call 数, Token 限制或完成条件. 使用实际 CLI 支持的模型与权限选项, 不使用 Resume/Continue 模式. 示例本身尚未通过真实 Backend 的端到端验证, 请先在临时项目做一次小预算 Smoke Test. 不默认关闭 Sandbox 或权限检查.
 
@@ -112,19 +118,21 @@ The optional `STOP.md` file is the only explicit stop signal. Either human or ag
 
 ## 5. Test status / 测试状态
 
-Run the included shell-mechanics test without any model calls:
+All tests use disposable directories and local mock processes. No model calls or credentials are required.
 
-```bash
-bash tests/smoke.sh
-```
+| Shell | Installer | Launcher |
+|---|---|---|
+| Bash | `bash tests/install.sh` | `bash tests/smoke.sh` |
+| Nushell | `nu -n tests/install.nu` | `nu -n tests/smoke.nu` |
+| PowerShell 7 | `pwsh -NoProfile -File tests/install.ps1` | `pwsh -NoProfile -File tests/smoke.ps1` |
 
-The test uses disposable task directories (including paths with spaces) and a mock child executable. It also runs the same checks for Nushell if `nu` is installed. It does not validate model behavior, permission policies or engineering results.
+The Bash smoke suite also exercises Nu and pwsh when available. Each launcher suite tests a bounded number of fresh processes, working directory and arguments, both stop paths, manual restart, child failure, invalid budget and missing protocol. Installer suites cover idempotency, upgrade, protected local files and independent task snapshots.
 
-Run `./tests/install.ps1` in PowerShell to exercise fresh installation, idempotency, updates, local edit protection and task snapshot independence in a temporary directory.
+三套启动器在 Windows 上各通过 7 项模拟测试。安装测试覆盖首次安装、重复安装、显式升级、本地文件保护和已有任务副本独立性。三个安装器均已在本机通过旧版升级和文件锁定失败回滚测试。
 
-Windows pilot (Git Bash, Nushell 0.116.1, Codex CLI 0.177.4) passed seven mock cases per launcher and exercised real Nu invocations with an explicit model, native executable and workspace-write sandbox. Verify the effective sandbox and a disposable write when changing CLI settings. On this host, ignoring user configuration also dropped the Windows sandbox selection. A successful process exit alone did not prove a write succeeded.
+The first Windows pilot (Nushell 0.116.1, Codex CLI 0.177.4) exercised real Nu invocations with an explicit model, native executable and workspace-write sandbox. Verify the effective sandbox and a disposable write when changing CLI settings. On this host, ignoring user configuration also dropped the Windows sandbox selection. A successful process exit alone did not prove a write succeeded.
 
-在 Windows 上用 Git Bash 和 Nushell 各跑通 7 项模拟测试，并用 Nu 启动真实 Codex CLI。若测试框架无法写入默认临时目录，可在任务的 `scratch/` 下为每次运行分配新目录。工程质量和人工注意力收益仍需分别验收，详见设计文档第 11 节。
+第一轮工程实验用 Nu 启动了真实 Codex CLI。若测试框架无法写入默认临时目录，可在任务的 `scratch/` 下为每次运行分配新目录。工程质量和人工注意力收益仍需分别验收，详见设计文档第 11 节。
 
 ## 6. Philosophy / 设计原则
 

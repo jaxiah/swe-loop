@@ -106,22 +106,25 @@ flowchart LR
 
 ## 4. 安装位置与 Task Workspace
 
-使用 Codex 时可从源码目录运行 `./install.ps1`，将 Control Plane 安装为用户级 `$swe-loop` Skill。安装版含 Planner、完整设计和执行模板。Planner 从 Skill 所在目录复制模板，执行会话只需要项目和本地任务目录。源码更新后用 `./install.ps1 -Update` 刷新安装副本，进行中的任务继续使用自己的副本。下图展示手动部署所用的源码布局。
+使用 Codex 时可从源码目录任选 `bash install.sh`、`nu install.nu` 或 `pwsh -File install.ps1`，将 Control Plane 安装为用户级 `$swe-loop` Skill。安装版含 Planner、完整设计和执行模板。Planner 从 Skill 所在目录复制模板，执行会话只需要项目和本地任务目录。更新安装副本时，Bash 和 Nu 使用 `--update`，PowerShell 使用 `-Update`，进行中的任务继续使用自己的副本。下图展示手动部署所用的源码布局。
 
 全局 Harness 是供 Control Plane 使用的协议和模板库, 可以放在其他指定位置:
 
 ```text
 ~/.swe-loop/
+├── SKILL.md
+├── agents/openai.yaml
+├── install.sh / install.nu / install.ps1
 ├── README.md
 ├── DESIGN.md
 ├── DESIGN_zh.md
 ├── planner.md
 ├── templates/
 │   ├── loop.md
-│   ├── loop.sh
-│   └── loop.nu
+│   └── loop.sh / loop.nu / loop.ps1
 └── tests/
-    └── smoke.sh
+    ├── install.sh / install.nu / install.ps1
+    └── smoke.sh / smoke.nu / smoke.ps1
 ```
 
 Planner 在实际项目 Checkout 下创建可独立执行的 Workspace:
@@ -134,7 +137,7 @@ project/
     └── tasks/
         ├── task-a/
         │   ├── loop.md          # 从模板复制的局部协议
-        │   ├── loop.nu          # 和/或 loop.sh, 从模板复制
+        │   ├── loop.nu          # 也可用 loop.sh 或 loop.ps1，从模板复制
         │   ├── instructions/    # Human 授权的任务指导
         │   │   └── 01-goal.md
         │   ├── questions/
@@ -278,7 +281,7 @@ for ((i=1; i<=n; i++)); do
 done
 ```
 
-随包提供的 Bash/Nushell Launcher 额外包含少量参数检查, 工作目录定位, stderr 上的 Invocation 编号以及子进程非零退出时停止. `N` 后面传入的是外部可执行程序和它的参数, Prompt 作为最后一个独立参数附加. 例如 `bash .swe-loop/tasks/task-a/loop.sh 10 claude -p` 或 `nu .swe-loop/tasks/task-a/loop.nu 10 codex exec --sandbox workspace-write`. Model 和 Permission 参数直接透传. 使用可信 CLI 和足够完成任务的最小权限. 如果 Backend 需要不同的 Prompt 传递语法, 可以修改局部 Launcher 或使用一个简单 Wrapper. 没有 Backend Manager, Config JSON, Shell String Eval, 自动 Resume 或 Role-specific Scheduler.
+随包提供的 Bash/Nushell/PowerShell 7 Launcher 额外包含少量参数检查, 工作目录定位, stderr 上的 Invocation 编号以及子进程非零退出时停止. `N` 后面传入的是外部可执行程序和它的参数, Prompt 作为最后一个独立参数附加. 例如 `bash .swe-loop/tasks/task-a/loop.sh 10 claude -p` 或 `nu .swe-loop/tasks/task-a/loop.nu 10 codex exec --sandbox workspace-write`. Model 和 Permission 参数直接透传. 使用可信 CLI 和足够完成任务的最小权限. 如果 Backend 需要不同的 Prompt 传递语法, 可以修改局部 Launcher 或使用一个简单 Wrapper. 没有 Backend Manager, Config JSON, Shell String Eval, 自动 Resume 或 Role-specific Scheduler.
 
 `N` 只计算本批次尝试启动的 Agent Invocation 数量, 不代表完成的工作数, 费用限制, 时间限制, Tool Call/Turn 限制或完成条件. 新一轮执行使用新的有限预算, 不是恢复对话; 终端 Counter 会重置, 历史 Progress 由唯一命名的文件表示. 如有需要, 由 CLI 或 OS 设置单 Session 资源限制. 一个永不退出的 Session 可能卡住整批任务, Harness 没有内建 Timeout 和 Process-tree Manager. 日志为普通终端输出, 可自行捕获. Launcher 不实现原始 Slide 中省略的 record/commit/sync, 记录由协议负责, Git 操作必须遵守实际授权.
 
@@ -334,7 +337,7 @@ State 隔离不同于代码隔离. 不要在同一个 Checkout 中并发运行�
 |---|---|---|
 | 有限 Iteration Budget | Shell `for` 循环 | 只计算 Invocation |
 | 提前停止 | Shell 在边界检查 `STOP.md` | 不立即打断 Session |
-| 进程失败 | Bash Fail-fast / Nu Exit Check | 不判断语义失败 |
+| 进程失败 | Bash Fail-fast / Nu 和 pwsh 退出码检查 | 不判断语义失败 |
 | Fresh Invocation | 每轮创建外部 CLI 进程 | Backend 参数和配置可能改变语义 |
 | State Recovery | 局部文件及 Prompt | 没有 Schema 或必填项 Validator |
 | Human Authority | Planner/Agent 协议及实际 CLI 权限 | 没有强制 Approval Gate 或 ACL |
@@ -379,6 +382,6 @@ State 隔离不同于代码隔离. 不要在同一个 Checkout 中并发运行�
 
 ## 12. 当前实现状态与来源说明
 
-此包实现了局部 `loop.md`, Bash/Nushell Launcher, Planner Protocol 和中英文设计文档. 它是受陈乐群公开机制启发的独立实现, 不是对其未公开实现的精确复刻. 除有限预算及调用机制外, 唯一额外的程序化控制是很小的 Stop/Fail Convention. Human/Planner 负责 Workspace 创建, 不由专门 Task Management Application 执行. 请查看 `README.md` 的调用说明及 Smoke Test 状态. 在分配大量预算前, 需要在本地验证真实 CLI, 权限, Nushell/Windows 环境和实际任务效果.
+此包实现了局部 `loop.md`, Bash/Nushell/PowerShell 7 Launcher, Planner Protocol 和中英文设计文档. 它是受陈乐群公开机制启发的独立实现, 不是对其未公开实现的精确复刻. 除有限预算及调用机制外, 唯一额外的程序化控制是很小的 Stop/Fail Convention. Human/Planner 负责 Workspace 创建, 不由专门 Task Management Application 执行. 请查看 `README.md` 的调用说明及 Smoke Test 状态. 在分配大量预算前, 需要在本地验证真实 CLI, 权限, Nushell/Windows 环境和实际任务效果.
 
 本地兼容性参考: [Claude Code CLI Reference](https://code.claude.com/docs/en/cli-reference), [Codex CLI Reference](https://developers.openai.com/codex/cli/reference), [Nushell External Commands](https://www.nushell.sh/book/running_externals.html), [Nushell Custom Commands](https://www.nushell.sh/book/custom_commands), [Nushell path self](https://www.nushell.sh/commands/docs/path_self.html). CLI 参数可能变化, 应选择实际支持非交互式 Fresh Session 约定的 Backend. 运行时不依赖这些网站.

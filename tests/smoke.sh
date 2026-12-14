@@ -7,7 +7,7 @@ trap 'rm -rf -- "$base"' EXIT
 export CHECKOUT="$base/project with spaces"
 export TASK="$CHECKOUT/.swe-loop/tasks/task-a"
 mkdir -p "$TASK" "$base/elsewhere"
-cp "$root/templates/"loop.{md,sh,nu} "$TASK/"
+cp "$root/templates/"loop.{md,sh,nu,ps1} "$TASK/"
 # Use a mock that checks working directory, argument boundaries and local prompt.
 cat > "$base/mock.sh" <<'MOCK'
 set -eu
@@ -16,7 +16,7 @@ set -eu
 # On Git Bash, Nu emits a native Windows path while MSYS converts the
 # exported TASK to forward slashes. Compare equivalent spellings only.
 expected="$TASK"
-if [[ "${RUNNER_NAME:-}" == Nushell ]] && command -v cygpath >/dev/null; then
+if [[ "${RUNNER_NAME:-}" != Bash ]] && command -v cygpath >/dev/null; then
     expected=$(cygpath -w "$TASK")
 fi
 [[ "$3" == "Task workspace: $expected"$'\n\n'* ]]
@@ -75,4 +75,9 @@ if command -v nu >/dev/null 2>&1; then
     check_launcher Nushell nu --no-config-file "$TASK/loop.nu"
 else
     echo 'SKIP Nushell: nu not installed'
+fi
+if command -v pwsh >/dev/null 2>&1; then
+    check_launcher PowerShell pwsh -NoProfile -File "$TASK/loop.ps1"
+else
+    echo 'SKIP PowerShell: pwsh not installed'
 fi

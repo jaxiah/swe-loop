@@ -1,0 +1,47 @@
+# No model calls. Each mock backend is a new Nu process.
+const root = path self ..
+def invoke [task: string, mode: string, budget: int, code: int, count: int] {
+    let launcher = ($task | path join loop.nu)
+    let mock = ($task | path join mock.nu)
+    let result = (run-external -- $nu.current-exe -n $launcher $budget $nu.current-exe -n $mock $task $mode --model 'model with spaces' | complete)
+    if $result.exit_code != $code { error make $"Unexpected exit for ($mode): ($result.exit_code) ($result.stderr)" }
+    let calls = (open --raw ($task | path join calls) | lines)
+    if ($calls | length) != $count or ($calls | uniq | length) != $count {
+        error make $"Unexpected process count for ($mode)"
+    }
+    print $"PASS Nushell ($mode)"
+}
+def suite [base: string] {
+    let task = ($base | path join 'project with spaces' .swe-loop tasks task-a)
+    let stop = ($task | path join STOP.md)
+    mkdir $task
+    for name in [loop.nu loop.md] { cp ($root | path join templates $name) ($task | path join $name) }
+    'local protocol marker' | save --append ($task | path join loop.md)
+    r#'
+def --wrapped main [task: string, mode: string, ...argv: string] {
+    let expected = $"Task workspace: ($task)\n\n(open --raw ($task | path join loop.md))"
+    if $env.PWD != ($task | path join .. .. .. | path expand) { exit 8 }
+    if $argv != ['--model' 'model with spaces' $expected] or 'local protocol marker' not-in $expected { exit 9 }
+    $"($nu.pid)\n" | save --append ($task | path join calls)
+    if $mode == stop { 'pause' | save ($task | path join STOP.md) }
+    if $mode == failure { exit 7 }
+}
+'# | save ($task | path join mock.nu)
+    invoke $task budget 3 0 3
+    'pause' | save $stop
+    invoke $task preexisting 4 0 3
+    rm --permanent $stop
+    invoke $task stop 4 0 4
+    rm --permanent $stop
+    invoke $task restart 2 0 6
+    invoke $task failure 4 7 7
+    invoke $task invalid 0 1 7
+    rm --permanent ($task | path join loop.md)
+    invoke $task missing 1 1 7
+}
+let tmp = (mktemp -d)
+try { suite $tmp } catch {|err|
+    rm --permanent -r $tmp
+    error make $err.msg
+}
+rm --permanent -r $tmp
