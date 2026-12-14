@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Exercises only shell mechanics, without a model or external services.
+set -eu
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+base=$(mktemp -d)
+trap 'rm -rf -- "$base"' EXIT
+export CHECKOUT="$base/project with spaces"
+export TASK="$CHECKOUT/.swe-loop/tasks/task-a"
+mkdir -p "$TASK" "$base/elsewhere"
+cp "$root/templates/"loop.{md,sh,nu} "$TASK/"
+# Use a mock that checks working directory, argument boundaries and local prompt.
+cat > "$base/mock.sh" <<'MOCK'
+set -eu
+[[ "$PWD" == "$CHECKOUT" ]]
+[[ $# == 3 && $1 == --model && $2 == 'model with spaces' ]]
+[[ "$3" == "Task workspace: $TASK"$'\n\n'* ]]
+[[ "$3" == *'local protocol marker'* ]]
+printf '%s\n' "$$" >> "$TASK/calls"
+case "${MODE:-normal}" in
+    stop) printf 'Human decision needed\n' > "$TASK/STOP.md" ;;
+    fail) exit 7 ;;
+esac
+MOCK
+printf '\nlocal protocol marker\n' >> "$TASK/loop.md"
+cd "$base/elsewhere"
+
+check_launcher() {
+    local name=$1; shift
+    local -a launcher=("$@")
+    unset MODE || true
+    rm -f "$TASK/calls" "$TASK/STOP.md"
+    "${launcher[@]}" 3 bash "$base/mock.sh" --model 'model with spaces'
+    [[ $(wc -l < "$TASK/calls") -eq 3 ]]
+    [[ $(sort -u "$TASK/calls" | wc -l) -eq 3 ]]
+    echo "PASS $name: budget, fresh process, cwd, local prompt, argv"
+    touch "$TASK/STOP.md"
+    "${launcher[@]}" 4 bash "$base/mock.sh" --model 'model with spaces'
+    [[ $(wc -l < "$TASK/calls") -eq 3 ]]
+    echo "PASS $name: pre-existing STOP prevents launch"
+    rm "$TASK/STOP.md"
+    MODE=stop "${launcher[@]}" 4 bash "$base/mock.sh" --model 'model with spaces'
+    [[ $(wc -l < "$TASK/calls") -eq 4 && -f "$TASK/STOP.md" ]]
+    echo "PASS $name: agent-created STOP prevents subsequent invocation"
+    rm "$TASK/STOP.md"
+    "${launcher[@]}" 2 bash "$base/mock.sh" --model 'model with spaces'
+    [[ $(wc -l < "$TASK/calls") -eq 6 ]]
+    echo "PASS $name: explicit restart after STOP removal"
+    if MODE=fail "${launcher[@]}" 4 bash "$base/mock.sh" --model 'model with spaces'; then
+        echo 'FAIL: child failure should stop the loop' >&2; exit 1
+    fi
+    [[ $(wc -l < "$TASK/calls") -eq 7 ]]
+    echo "PASS $name: failed child does not launch another session"
+    if "${launcher[@]}" 0 bash "$base/mock.sh" --model 'model with spaces'; then
+        echo 'FAIL: invalid budget accepted' >&2; exit 1
+    fi
+    [[ $(wc -l < "$TASK/calls") -eq 7 ]]
+    echo "PASS $name: reject zero budget"
+    mv "$TASK/loop.md" "$TASK/loop.saved"
+    if "${launcher[@]}" 1 bash "$base/mock.sh" --model 'model with spaces'; then
+        echo 'FAIL: missing protocol accepted' >&2; exit 1
+    fi
+    mv "$TASK/loop.saved" "$TASK/loop.md"
+    [[ $(wc -l < "$TASK/calls") -eq 7 ]]
+    echo "PASS $name: missing protocol does not invoke backend"
+}
+check_launcher Bash bash "$TASK/loop.sh"
+if command -v nu >/dev/null 2>&1; then
+    check_launcher Nushell nu --no-config-file "$TASK/loop.nu"
+else
+    echo 'SKIP Nushell: nu not installed'
+fi
