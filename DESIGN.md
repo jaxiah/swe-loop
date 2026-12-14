@@ -1,6 +1,6 @@
 # swe-loop: design
 
-[中文设计文档](DESIGN_zh.md) | [Quick start](README.md)
+[中文设计文档](DESIGN_zh.md) | [Planner protocol](planner.md)
 
 ## 1. Purpose and design stance
 
@@ -105,6 +105,8 @@ flowchart LR
 The boundaries are intentional. The Planner is harness-aware and task/project-aware; the execution agent is task-aware and needs only the local protocol, workspace, actual code and tools. The shell is not an intelligent component. Logical separation does not enforce OS permissions; model settings and ordinary sandbox/checkout policies still matter.
 
 ## 4. Installation and workspace layout
+
+For Codex, run `./install.ps1` in the source checkout to install the control plane as the user-level `$swe-loop` skill. It contains the Planner, full designs and execution templates. The Planner copies templates from the skill directory. Execution sessions need only the project and local task workspace. Refresh the installed copy with `./install.ps1 -Update` after source changes. Existing tasks retain their copies. The source layout below supports manual deployment.
 
 The global harness directory is a library of instructions and templates for the Control Plane (a different installation path is fine):
 

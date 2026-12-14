@@ -8,12 +8,31 @@ swe-loop combines an interactive Human + Planner Control Plane with the simple, 
 
 ## 1. Install / 安装
 
-Extract the `swe-loop/` directory anywhere accessible to your interactive Planner, for example `~/.swe-loop/`. No installation command, Python package or dependency setup is required for the harness itself. Use Bash or a recent Nushell and an already installed, authenticated noninteractive coding-agent CLI. Keep this directory separate from the actual project-local `.swe-loop/` state.
+### Codex Planner Skill
+
+Run from this repository in PowerShell. 仅在控制端运行安装命令。
+
+```powershell
+./install.ps1
+# After changing this checkout
+./install.ps1 -Update
+```
+
+The installer copies the skill entry point, UI metadata, planner, both designs and three templates under `$CODEX_HOME/skills/swe-loop` (default `~/.codex/skills/swe-loop`). Use `-SkillsDir <directory>` to choose a skills parent. An identical install is a no-op. Updates check the installed hashes and refuse to overwrite unmanaged or locally edited files. Existing task copies stay pinned. Installation makes no network calls.
+
+在目标项目的新会话中输入 `$swe-loop 和我讨论这项任务，确认验收方式、执行模型和预算后再开始。` Planner 从 Skill 读取整体设计，将授权内容写入目标项目。执行会话只接收任务目录路径和本地的 `loop.md`，通过文件读取指令、进度与工程证据。升级 Skill 不会修改已有任务。若同一 CLI 自动发现全局 Skills，可在调用执行端时禁用该 Skill 或使用独立配置。协议本身不提供文件访问隔离。
+
+### Manual use / 手动使用
+
+Extract the `swe-loop/` directory anywhere accessible to your interactive Planner, for example `~/.swe-loop/`. Manual use needs no installation command. Use Bash or a recent Nushell and an already installed, authenticated noninteractive coding-agent CLI. Keep this directory separate from the actual project-local `.swe-loop/` state.
 
 解压到高能力 Planner 能访问的位置, 例如 `~/.swe-loop/`. 不需要安装 Python Runtime 或第三方库. 运行依赖 Bash 或较新的 Nushell, 以及已经安装并完成认证的 Coding Agent CLI. 全局模板目录与项目内 `.swe-loop/` 是不同位置.
 
 ```text
 swe-loop/
+├── SKILL.md
+├── agents/openai.yaml
+├── install.ps1
 ├── README.md
 ├── DESIGN.md
 ├── DESIGN_zh.md
@@ -23,6 +42,7 @@ swe-loop/
 │   ├── loop.sh
 │   └── loop.nu
 └── tests/
+    ├── install.ps1
     └── smoke.sh
 ```
 
@@ -100,9 +120,11 @@ bash tests/smoke.sh
 
 The test uses disposable task directories (including paths with spaces) and a mock child executable. It also runs the same checks for Nushell if `nu` is installed. It does not validate model behavior, permission policies or engineering results.
 
-**Tested in the packaging environment:** Bash syntax and all 7 Bash smoke-test cases passed: bounded invocation count and distinct child PIDs; local protocol/path/cwd/argument passing (included in the first case); preexisting stop; agent-created stop; manual restart; nonzero child exit; invalid budget; missing protocol. Nushell was skipped because `nu` was not installed. Actual Claude/Codex CLI, Windows-native execution, and real task acceptance/attention benefits remain untested here. See both design documents for evaluation criteria.
+Run `./tests/install.ps1` in PowerShell to exercise fresh installation, idempotency, updates, local edit protection and task snapshot independence in a temporary directory.
 
-本次打包环境已验证 Bash 语法及 7 项 Mock 测试. Nushell 未安装, 因此跳过其运行测试. 真实 Claude/Codex CLI, Windows 原生运行, 模型遵循协议的情况, 任务可靠性和 Human Attention 收益均需要本地实验. `tests/smoke.sh` 不消耗模型额度, 也不代表 LLM 已经可靠完成任务.
+Windows pilot (Git Bash, Nushell 0.116.1, Codex CLI 0.177.4) passed seven mock cases per launcher and exercised real Nu invocations with an explicit model, native executable and workspace-write sandbox. Verify the effective sandbox and a disposable write when changing CLI settings. On this host, ignoring user configuration also dropped the Windows sandbox selection. A successful process exit alone did not prove a write succeeded.
+
+在 Windows 上用 Git Bash 和 Nushell 各跑通 7 项模拟测试，并用 Nu 启动真实 Codex CLI。若测试框架无法写入默认临时目录，可在任务的 `scratch/` 下为每次运行分配新目录。工程质量和人工注意力收益仍需分别验收，详见设计文档第 11 节。
 
 ## 6. Philosophy / 设计原则
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "swe-loop Planner"
+  short_description: "Plan and supervise file-backed SWE loops"
+  default_prompt: "Use $swe-loop to plan this engineering task and agree on an execution budget."

@@ -1,6 +1,6 @@
 # swe-loop: 设计文档
 
-[English design](DESIGN.md) | [快速开始](README.md)
+[English design](DESIGN.md) | [Planner 协议](planner.md)
 
 ## 1. 设计目标与基本立场
 
@@ -105,6 +105,8 @@ flowchart LR
 职责边界非常重要. Planner 是 Harness-aware 和 Task/Project-aware 的; Execution Agent 是 Task-aware 的, 只需要局部协议, 当前 Workspace, 实际代码及工具. Shell 不承担智能判断. 这种隔离是逻辑上的, 不意味着操作系统级文件权限隔离, 仍需依靠实际 CLI 的权限策略和 Checkout 隔离.
 
 ## 4. 安装位置与 Task Workspace
+
+使用 Codex 时可从源码目录运行 `./install.ps1`，将 Control Plane 安装为用户级 `$swe-loop` Skill。安装版含 Planner、完整设计和执行模板。Planner 从 Skill 所在目录复制模板，执行会话只需要项目和本地任务目录。源码更新后用 `./install.ps1 -Update` 刷新安装副本，进行中的任务继续使用自己的副本。下图展示手动部署所用的源码布局。
 
 全局 Harness 是供 Control Plane 使用的协议和模板库, 可以放在其他指定位置:
 
