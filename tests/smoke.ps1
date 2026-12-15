@@ -32,6 +32,40 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
     }
     Write-Output "PASS PowerShell $Mode"
 }
+
+function Test-Adapter([string]$Name, [string[]]$Options, [string[]]$Expected) {
+    $mockPath = Join-Path $base $Name
+    Copy-Item -LiteralPath "$base/adapter.ps1" -Destination $mockPath
+    $result = & $pwsh -NoProfile -File $launcher 1 $mockPath @Options
+    if ($LASTEXITCODE -ne 0) { throw "Adapter failed for $Name" }
+    $actual = ConvertFrom-Json -InputObject $result -NoEnumerate
+    $promptText = "Task workspace: $task" + [char]10 + [char]10 + [IO.File]::ReadAllText("$task/loop.md")
+    $want = @($Name) + $Expected + @($promptText)
+    if ($actual.Count -ne $want.Count) { throw "Wrong argument count for $Name" }
+    for ($i = 0; $i -lt $want.Count; $i++) {
+        if ($actual[$i] -cne $want[$i]) { throw "Wrong argument $i for $Name" }
+    }
+}
+
+function Test-BatchAdapter([string]$Name, [string[]]$Options, [string[]]$Expected) {
+    $mockPath = Join-Path $base $Name
+    $batch = '@echo off' + [Environment]::NewLine +
+        ('"{0}" -NoProfile -File "{1}" "%~nx0" %*' -f $pwsh, "$base/batch-adapter.ps1")
+    [IO.File]::WriteAllText($mockPath, $batch)
+    $result = & $pwsh -NoProfile -File $launcher 1 $mockPath @Options
+    if ($LASTEXITCODE -ne 0) { throw "Batch adapter failed for $Name" }
+    $promptText = "Task workspace: $task" + [char]10 + [char]10 + [IO.File]::ReadAllText("$task/loop.md")
+    $want = @($Name) + $Expected + @(($promptText -replace "\r\n", "`n").TrimEnd())
+    $actual = ConvertFrom-Json -InputObject $result -NoEnumerate
+    if ($actual[-1] -cne $want[-1]) {
+        throw "Wrong stdin prompt for $Name"
+    }
+    if ($result -cne (ConvertTo-Json -InputObject $want -Compress)) {
+        $received = $actual | Select-Object -SkipLast 1
+        throw "Wrong arguments for $Name (received $($received -join ' | '))"
+    }
+}
+
 try {
     [IO.Directory]::CreateDirectory($task) | Out-Null
     Copy-Item -LiteralPath "$root/templates/loop.md","$root/templates/loop.ps1" -Destination $task
@@ -58,6 +92,26 @@ if ($mode -eq 'failure') { exit 7 }
     Test-Invocation invalid 0 2 7
     Test-Invocation stop 1 0 8
     Remove-Item -LiteralPath $stop
+    [IO.File]::WriteAllText("$base/adapter.ps1", @'
+ConvertTo-Json -InputObject (@($MyInvocation.MyCommand.Name) + $args) -Compress
+'@)
+    Test-Adapter 'team-codex.ps1' @('model with spaces','high','--','--sandbox','workspace-write') @(
+        'exec','--model','model with spaces','-c','model_reasoning_effort=high','--sandbox','workspace-write')
+    Test-Adapter 'team-claude.ps1' @('sonnet','medium') @('--model','sonnet','--effort','medium','-p')
+    Test-Adapter 'team-copilot.ps1' @('-','xhigh') @('--reasoning-effort','xhigh','-p')
+    Test-Adapter 'codex.ps1' @() @('exec')
+    Write-Output 'PASS PowerShell agent shorthand and original command names'
+    if ($IsWindows) {
+        [IO.File]::WriteAllText("$base/batch-adapter.ps1", @'
+$promptText = ([Console]::In.ReadToEnd() -replace '\r\n', "`n").TrimEnd()
+ConvertTo-Json -InputObject (@($args) + @($promptText)) -Compress
+'@)
+        Test-BatchAdapter 'team-codex.cmd' @('test-model','high') @(
+            'exec','--model','test-model','-c','model_reasoning_effort=high','-')
+        Test-BatchAdapter 'team-claude.cmd' @('sonnet','medium') @('--model','sonnet','--effort','medium','-p')
+        Test-BatchAdapter 'team-copilot.bat' @('-','xhigh') @('--reasoning-effort','xhigh')
+        Write-Output 'PASS PowerShell Windows batch wrappers receive their prompt on stdin'
+    }
     Remove-Item -LiteralPath "$task/loop.md"
     Test-Invocation missing 1 1 8
 } finally {

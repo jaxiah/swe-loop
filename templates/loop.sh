@@ -1,16 +1,82 @@
 #!/usr/bin/env bash
-# Run from anywhere; copy this file beside the task's loop.md first.
+# Copy beside the task's loop.md before running.
 set -eu
+usage() {
+    echo 'Usage: bash loop.sh N AGENT [MODEL [EFFORT]] [-- ARG ...]' >&2
+    echo '       bash loop.sh N AGENT --raw ARG ...' >&2
+    exit 2
+}
 if [[ $# -lt 2 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
-    echo 'Usage: bash loop.sh N AGENT [ARG ...] (prompt appended)' >&2; exit 2
+    usage
 fi
-n=$1; shift
+n=$1
+agent=$2
+shift 2
+
 task=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 prompt_task=$task
 case "$OSTYPE" in
     msys*|cygwin*) prompt_task=$(cygpath -m -- "$task") ;;
 esac
 cd -- "$task/../../.." # <checkout>/.swe-loop/tasks/<task>
+
+# Inspect the name for dispatch and keep the original executable in argv.
+name=${agent//\\//}
+name=$(printf '%s' "${name##*/}" | tr '[:upper:]' '[:lower:]')
+case "$name" in
+    *.exe|*.cmd|*.bat|*.ps1|*.com|*.sh|*.nu) name=${name%.*} ;;
+esac
+family=
+case "$name" in
+    codex|*-codex)     family=codex ;;
+    claude|*-claude)   family=claude ;;
+    copilot|*-copilot) family=copilot ;;
+esac
+
+argv=("$agent" "$@")
+prompt_via_stdin=false
+first=${1-}
+if [[ -n $family && $first == --raw ]]; then
+    shift
+    argv=("$agent" "$@")
+elif [[ -n $family && ( $first != -* || $first == - || $first == -- ) ]] &&
+     [[ $family != codex || ( $first != exec && $first != e ) ]]; then
+    model=
+    effort=
+    if [[ $# -gt 0 && $1 != -- ]]; then model=$1; shift; fi
+    if [[ $# -gt 0 && $1 != -- ]]; then effort=$1; shift; fi
+    if [[ $# -gt 0 ]]; then
+        [[ $1 == -- ]] || usage
+        shift
+    fi
+    if [[ -n $effort && ! $effort =~ ^[a-z][a-z0-9_-]*$ ]]; then
+        usage
+    fi
+    case "$OSTYPE" in
+        msys*|cygwin*)
+            resolved=$(command -v -- "$agent" || printf '%s' "$agent")
+            case "$(printf '%s' "$resolved" | tr '[:upper:]' '[:lower:]')" in
+                *.cmd|*.bat) prompt_via_stdin=true ;;
+            esac
+            ;;
+    esac
+    argv=("$agent")
+    if [[ $family == codex ]]; then argv+=(exec); fi
+    if [[ -n $model && $model != - ]]; then argv+=(--model "$model"); fi
+    if [[ -n $effort ]]; then
+        case "$family" in
+            codex)   argv+=(-c "model_reasoning_effort=$effort") ;;
+            claude)  argv+=(--effort "$effort") ;;
+            copilot) argv+=(--reasoning-effort "$effort") ;;
+        esac
+    fi
+    argv+=("$@")
+    case "$family:$prompt_via_stdin" in
+        codex:true) argv+=(-) ;;
+        claude:*|copilot:false) argv+=(-p) ;;
+    esac
+fi
+
 for ((i=1; i<=n; i++)); do
     if [[ -e "$task/STOP.md" ]]; then
         printf '[swe-loop] batch used=%s/%s reason=stop_file\n' "$((i-1))" "$n" >&2
@@ -20,7 +86,11 @@ for ((i=1; i<=n; i++)); do
     printf '[swe-loop] invocation %s/%s\n' "$i" "$n" >&2
     start=$SECONDS
     code=0
-    "$@" "$prompt" || code=$?
+    if [[ $prompt_via_stdin == true ]]; then
+        printf '%s' "$prompt" | "${argv[@]}" || code=$?
+    else
+        "${argv[@]}" "$prompt" || code=$?
+    fi
     printf '[swe-loop] result invocation=%s/%s exit=%s elapsed_s=%s\n' "$i" "$n" "$code" "$((SECONDS-start))" >&2
     if ((code != 0)); then
         printf '[swe-loop] batch used=%s/%s reason=backend_error\n' "$i" "$n" >&2

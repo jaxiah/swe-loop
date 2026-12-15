@@ -1,5 +1,40 @@
 # No model calls. Each mock backend is a new Nu process.
 const root = path self ..
+use ../templates/loop.nu backend-invocation
+
+def check-adapters [] {
+    let cases = [
+        [codex [] [exec]]
+        [team-codex ['model with spaces' high -- --sandbox workspace-write]
+            [exec --model 'model with spaces' -c model_reasoning_effort=high --sandbox workspace-write]]
+        ['C:\Program Files\dev-claude.cmd' [sonnet medium] [--model sonnet --effort medium -p]]
+        [team-copilot [- xhigh -- --allow-tool=write] [--reasoning-effort xhigh --allow-tool=write -p]]
+        [codex [exec --model existing] [exec --model existing]]
+        [claude [--raw --print] [--print]]
+    ]
+    for case in $cases {
+        let actual = (backend-invocation $case.0 $case.1)
+        if $actual.options != $case.2 or $actual.stdin {
+            error make $"Unexpected backend arguments for ($case.0): ($actual)"
+        }
+    }
+    let batch_cases = [
+        [team-codex.cmd [gpt-test high] [exec --model gpt-test -c model_reasoning_effort=high '-']]
+        [team-claude.cmd [sonnet medium] [--model sonnet --effort medium -p]]
+        [team-copilot.bat [- xhigh] [--reasoning-effort xhigh]]
+    ]
+    for case in $batch_cases {
+        let actual = (backend-invocation $case.0 $case.1 true)
+        if $actual.options != $case.2 or not $actual.stdin {
+            error make $"Unexpected batch wrapper arguments for ($case.0): ($actual)"
+        }
+    }
+    if (backend-invocation claude.cmd [--raw -p] true) != {options: [-p], stdin: false} {
+        error make 'Raw invocation should keep the prompt argument'
+    }
+    print 'PASS Nushell agent shorthand and native arguments'
+}
+
 def invoke [task: string, mode: string, budget: int, code: int, count: int] {
     let launcher = ($task | path join loop.nu)
     let mock = ($task | path join mock.nu)
@@ -54,6 +89,7 @@ def --wrapped main [task: string, mode: string, ...argv: string] {
     rm --permanent ($task | path join loop.md)
     invoke $task missing 1 1 8
 }
+check-adapters
 let tmp = (mktemp -d)
 try { suite $tmp } catch {|err|
     rm --permanent -r $tmp

@@ -1,9 +1,58 @@
-# Usage: nu loop.nu N AGENT [ARG ...] (prompt appended).
+# Usage: nu loop.nu N AGENT [MODEL [EFFORT]] [-- ARG ...]
 # Copy beside the task's loop.md before running.
 const task = path self .
+
+export def backend-invocation [agent: string, args: list<string>, batch: bool = false] {
+    # Resolve options by family and launch the original command.
+    let name = ($agent | str replace --all '\' '/' | path basename | str lowercase
+        | str replace --regex '\.(exe|cmd|bat|ps1|com|sh|nu)$' '')
+    let family = ($name | parse --regex '(^|-)(?<family>codex|claude|copilot)$'
+        | get --optional 0.family | default '')
+    if $family == '' { return {options: $args, stdin: false} }
+    let first = ($args | get --optional 0 | default '')
+    if $first == '--raw' { return {options: ($args | skip 1), stdin: false} }
+    if (($family == codex and $first in [exec e]) or
+        ($first not-in ['-' '--'] and ($first | str starts-with '-'))) {
+        return {options: $args, stdin: false}
+    }
+
+    let separator = ($args | enumerate | where item == '--' | get --optional 0.index
+        | default ($args | length))
+    let selection = ($args | take $separator)
+    let model = ($selection | get --optional 0 | default '-')
+    let effort = ($selection | get --optional 1 | default '')
+    if $separator > 2 or ($effort != '' and $effort !~ '^[a-z][a-z0-9_-]*$') {
+        error make {msg: 'Usage: nu loop.nu N AGENT [MODEL [EFFORT]] [-- ARG ...]'}
+    }
+    let extra = ($args | skip ($separator + 1))
+    let model_args = if $model not-in ['', '-'] { [--model $model] } else { [] }
+    let effort_args = if $effort == '' { [] } else {
+        match $family {
+            codex => [-c $"model_reasoning_effort=($effort)"]
+            claude => [--effort $effort]
+            copilot => [--reasoning-effort $effort]
+        }
+    }
+    let start = if $family == codex { [exec] } else { [] }
+    let end = match [$family $batch] {
+        [codex true] => ['-']
+        [codex false] | [copilot true] => []
+        _ => [-p]
+    }
+    {options: [...$start ...$model_args ...$effort_args ...$extra ...$end], stdin: $batch}
+}
+
 def --wrapped main [n: int, agent: string, ...args: string] {
     if $n <= 0 { error make {msg: "N must be positive"} }
     cd ($task | path join '..' '..' '..' | path expand)
+    # Windows batch wrappers cannot safely forward a multiline argument.
+    let batch = if $nu.os-info.name == windows {
+        (which --all $agent | where type == external | get --optional 0.path | default $agent
+            | str lowercase) =~ '\.(cmd|bat)$'
+    } else {
+        false
+    }
+    let invocation = (backend-invocation $agent $args $batch)
     let stop = ($task | path join STOP.md)
     for i in 1..$n {
         if ($stop | path exists) {
@@ -16,7 +65,11 @@ def --wrapped main [n: int, agent: string, ...args: string] {
         let start = (date now)
         # Keep stdout streaming. In scripts Nu throws on a nonzero child exit.
         let code = try {
-            run-external -- $agent ...$args $prompt
+            if $invocation.stdin {
+                $prompt | run-external -- $agent ...$invocation.options
+            } else {
+                run-external -- $agent ...$invocation.options $prompt
+            }
             0
         } catch {|err|
             if $err.exit_code? == null { error make {msg: $err.msg} }

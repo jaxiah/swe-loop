@@ -269,7 +269,7 @@ flowchart TD
 
 一次 Iteration 对应一个有价值的结果或有意义的 Checkpoint, 不是固定 TODO 项, 时间, Token 数或代码行数. 例如通过测试的实现, 根因分析, 回归测试, Benchmark, 能够排除一条错误路线的实验. 小任务可以在一轮完成, 大工作项可以跨多轮. Agent 可以根据新证据改变工作队列, 但不能无声扩大已授权范围. 每次先阅读当前 Instructions, 再选择性加载相关状态和代码, 不必重放所有历史. Session 结束前应留下足够信息和证据, 让完全新的 Session 可以继续.
 
-局部 `loop.md` 定义行为及结束约定. Launcher 将绝对 Task Workspace 路径和局部协议文本作为一个 Prompt Argument, 在实际 Checkout (Task 目录向上三级) 启动外部 Agent. 不传入全局设计文档, 其他 Task State 或 Planner 的对话历史. 实际 Coding CLI 仍可能加载自身的用户级/项目级指令和配置, swe-loop 不负责禁用它们. Fresh 指每次新的非交互式调用, 不使用 Resume/Continue 参数; 不表示清除服务端缓存, 模型记忆或 System Prompt. Backend 必须实际支持这一约定.
+局部 `loop.md` 定义行为及结束约定. Launcher 将绝对 Task Workspace 路径和局部协议文本作为 prompt, 在实际 Checkout (Task 目录向上三级) 启动外部 Agent. 不传入全局设计文档, 其他 Task State 或 Planner 的对话历史. 实际 Coding CLI 仍可能加载自身的用户级/项目级指令和配置, swe-loop 不负责禁用它们. Fresh 指每次新的非交互式调用, 不使用 Resume/Continue 参数; 不表示清除服务端缓存, 模型记忆或 System Prompt. Backend 必须实际支持这一约定.
 
 真正核心的 Shell Logic 只有几行:
 
@@ -281,7 +281,9 @@ for ((i=1; i<=n; i++)); do
 done
 ```
 
-随包提供的 Bash/Nushell/PowerShell 7 Launcher 额外包含少量参数检查, 工作目录定位, stderr 上的 Invocation 编号以及子进程非零退出时停止. `N` 后面传入的是外部可执行程序和它的参数, Prompt 作为最后一个独立参数附加. 例如 `bash .swe-loop/tasks/task-a/loop.sh 10 claude -p` 或 `nu .swe-loop/tasks/task-a/loop.nu 10 codex exec --sandbox workspace-write`. Model 和 Permission 参数直接透传. 使用可信 CLI 和足够完成任务的最小权限. 如果 Backend 需要不同的 Prompt 传递语法, 可以修改局部 Launcher 或使用一个简单 Wrapper. 没有 Backend Manager, Config JSON, Shell String Eval, 自动 Resume 或 Role-specific Scheduler.
+Bash、Nushell 和 PowerShell 7 启动器会检查参数、定位 checkout、把调用记录写到 stderr，并在子进程非零退出时停止。Codex、Claude Code 和 GitHub Copilot CLI 可以用 `N AGENT [MODEL [EFFORT]] [-- BACKEND_ARG ...]` 简写启动。比如 `bash .swe-loop/tasks/task-a/loop.sh 10 codex gpt-6.2-sol high`。带连字符前缀的命令按末尾的 agent 名称选用参数映射，启动时使用调用者提供的命令。
+
+省略模型和推理档位时，使用后端默认设置。只指定档位时，模型位置用 `-`。简写启动 Windows 的 `.cmd` 或 `.bat` 包装器时，prompt 通过 stdin 传递。已有的完整命令和自定义可执行程序可以直接传入原生参数。对能识别的后端，可以用 `--raw` 显式选择这种写法，prompt 仍作为最后一个参数。两种写法都沿用后端自身的配置和权限。
 
 `N` 只计算本批次尝试启动的 Agent Invocation 数量, 不代表完成的工作数, 费用限制, 时间限制, Tool Call/Turn 限制或完成条件. 新一轮执行使用新的有限预算, 不是恢复对话; 终端 Counter 会重置, 历史 Progress 由唯一命名的文件表示. 如有需要, 由 CLI 或 OS 设置单 Session 资源限制. 一个永不退出的 Session 可能卡住整批任务, Harness 没有内建 Timeout 和 Process-tree Manager. 日志为普通终端输出, 可自行捕获. Launcher 不实现原始 Slide 中省略的 record/commit/sync, 记录由协议负责, Git 操作必须遵守实际授权.
 

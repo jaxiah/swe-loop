@@ -30,6 +30,20 @@ case "${MODE:-normal}" in
 esac
 MOCK
 printf '\nlocal protocol marker\n' >> "$TASK/loop.md"
+cat > "$base/mock-adapter" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ "$PWD" -ef "$CHECKOUT" ]]
+{
+    printf '%s\n' "${0##*/}"
+    while (($# > 1)); do printf '%s\n' "$1"; shift; done
+} > "$TASK/adapter-argv"
+[[ $# == 1 && $1 == 'Task workspace: '*$'\n\n'*'local protocol marker'* ]]
+MOCK
+for name in codex team-codex.sh team-claude.sh team-copilot.sh; do
+    cp "$base/mock-adapter" "$base/$name"
+    chmod +x "$base/$name"
+done
 cd "$base/elsewhere"
 
 check_report() {
@@ -38,6 +52,29 @@ check_report() {
     local count
     count=$(grep -Ec "^\[swe-loop\] result invocation=[0-9]+/$budget exit=$code elapsed_s=[0-9]+$" "$base/report" || true)
     [[ "$count" -eq "$used" ]]
+}
+
+check_adapters() {
+    local -a launcher=("$@")
+    rm -f "$TASK/STOP.md"
+    "${launcher[@]}" 1 "$base/codex"
+    diff -u <(printf '%s\n' codex exec) "$TASK/adapter-argv"
+    "${launcher[@]}" 1 "$base/team-codex.sh" 'model with spaces' high -- --sandbox workspace-write
+    diff -u <(printf '%s\n' team-codex.sh exec --model 'model with spaces' -c \
+        model_reasoning_effort=high --sandbox workspace-write) "$TASK/adapter-argv"
+    "${launcher[@]}" 1 "$base/team-claude.sh" sonnet medium
+    diff -u <(printf '%s\n' team-claude.sh --model sonnet --effort medium -p) "$TASK/adapter-argv"
+    "${launcher[@]}" 1 "$base/team-copilot.sh" - xhigh -- --allow-tool=write
+    diff -u <(printf '%s\n' team-copilot.sh --reasoning-effort xhigh --allow-tool=write -p) "$TASK/adapter-argv"
+    "${launcher[@]}" 1 "$base/codex" exec --model legacy-model
+    diff -u <(printf '%s\n' codex exec --model legacy-model) "$TASK/adapter-argv"
+    "${launcher[@]}" 1 "$base/team-claude.sh" --raw --print
+    diff -u <(printf '%s\n' team-claude.sh --print) "$TASK/adapter-argv"
+    rm "$TASK/adapter-argv"
+    if "${launcher[@]}" 1 "$base/codex" model --effort high; then
+        echo 'FAIL: invalid shorthand accepted' >&2; exit 1
+    fi
+    [[ ! -e "$TASK/adapter-argv" ]]
 }
 
 check_launcher() {
@@ -86,6 +123,10 @@ check_launcher() {
     MODE=stop "${launcher[@]}" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 1 1 stop_file 0
     echo "PASS $name: STOP on last call and batch reporting"
+    if [[ $name == Bash || ( "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ) ]]; then
+        check_adapters "${launcher[@]}"
+        echo "PASS $name: agent shorthand, prefixed commands, and native arguments"
+    fi
 }
 check_launcher Bash bash "$TASK/loop.sh"
 if command -v nu >/dev/null 2>&1; then
@@ -108,6 +149,24 @@ MOCK_NATIVE
         bash "$TASK/loop.sh" 1 pwsh -NoProfile -File "$(cygpath -m -- "$base/mock-native.ps1")" 2>"$base/report"
         check_report 1 1 budget 0
         echo 'PASS Bash: native backend can open the prompt workspace'
+        cat > "$base/team-codex.cmd" <<'MOCK_BATCH'
+@echo off
+pwsh -NoProfile -File "%~dp0mock-batch.ps1" %*
+MOCK_BATCH
+        cat > "$base/mock-batch.ps1" <<'MOCK_BATCH_NATIVE'
+if (($args -join '|') -cne 'exec|-c|model_reasoning_effort=high|-') { exit 8 }
+$promptText = [Console]::In.ReadToEnd()
+if ($promptText -notlike 'Task workspace: *local protocol marker*') { exit 9 }
+MOCK_BATCH_NATIVE
+        batch=$(cygpath -m -- "$base/team-codex.cmd")
+        bash "$TASK/loop.sh" 1 "$batch" - high 2>"$base/report"
+        check_report 1 1 budget 0
+        echo 'PASS Bash: Windows batch wrapper receives its prompt on stdin'
+        if command -v nu >/dev/null 2>&1; then
+            nu --no-config-file "$TASK/loop.nu" 1 "$batch" - high 2>"$base/report"
+            check_report 1 1 budget 0
+            echo 'PASS Nushell: Windows batch wrapper receives its prompt on stdin'
+        fi
     fi
 else
     echo 'SKIP PowerShell: pwsh not installed'
