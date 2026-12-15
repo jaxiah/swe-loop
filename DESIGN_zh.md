@@ -287,7 +287,7 @@ done
 
 ## 8. Feedback, Blocker 和停止恢复
 
-没有独立执行角色并不意味着没有 Feedback. 编译器, 测试, Benchmark 为当前 Session 提供反馈; Notes/Progress 为后续 Session 提供反馈; Questions 将未解决的决策反馈给 Human; Human 的回答, 审查结果和纠正意见则以 Instructions 形式进入后续 Session. 可以进行执行结束后的独立检查, 但不把它变成强制的 In-loop Verifier.
+编译器、测试和 Benchmark 为当前会话提供反馈，Notes 和 Progress 为后续会话保留证据。Questions 把未解决的决策反馈给 Human。控制面在 Instructions 写入答复、审查结果和纠正意见。当前会话读取适用答复后，可在已授权的范围内继续。范围或方向的重大调整在停车边界进行。执行结束后可以独立复验。
 
 ```mermaid
 flowchart TD
@@ -296,14 +296,19 @@ flowchart TD
     D -->|No| Q[Write or update question]
     Q --> W{Other useful authorized work?}
     W -->|Yes| T
-    W -->|No| S[Record checkpoint and STOP]
+    W -->|No| C[Save checkpoint and recheck with any authorized answer window]
     Q -.-> H[Human reviews when convenient]
     H --> I[Write authorized answer in instructions]
-    I --> C[Recheck current question and evidence]
-    C --> R[If stopped and resolved remove STOP and restart]
+    I -.-> C
+    C --> V{Current session may continue?}
+    V -->|Yes| T
+    V -->|No| S[Write STOP and exit]
+    S --> R[Review before any restart]
 ```
 
 Question 可能是 Local Blocker, 即部分依赖该决策的工作被阻塞, 但还有其他有意义的独立工作; 也可能是 Global Blocker, 即没有安全且合法的工作可以继续. 协议要求在前一种情况选择独立工作, 在后一种情况停车. 不基于未经授权的决策进行代价高昂的 Speculative Execution. 等待时不要反复产生相同问题. 后续实验可能解决问题, 问题也可能被替代或过期; 应维护问题的最新背景并保留历史, Human 或后续 Agent 在使用答案之前检查其适用性. 没有正式的 Question State Machine, 自动有效性检查器或通知系统.
+
+控制面准备主动跟进任务时，可在派发前通过指令授权短暂答复窗口，从阻塞问题写入时计时。保存检查点后，当前会话可在预算内等待一次剩余时间。停车或继续前，检查停车请求和适用的书面决定。
 
 `STOP.md` 是对原始公开目录模式的一个微小扩展. 文件内容供人和 Agent 阅读, Shell 不解释其语义. 原因可以是任务声称完成等待审查, Global Blocker, 缺少授权或者人工暂停. 说明证据和下一步需要做什么. Shell 只在**启动下一轮之前**检查文件是否存在. 运行中创建文件并不会 Kill 当前 Session. 协议要求 Agent 在安全 Checkpoint 尊重 Stop, 但它可能不会立即读取到该文件. 不要在旧进程仍运行时实质性修改 Instructions; 紧急停止时使用 OS 控制并检查部分修改. 前一个 Loop 已经退出, Human/Planner 处理完停止原因并授权新批次后, 才移除 `STOP.md` 并重新启动. 不设置轮询或 Event-driven Wakeup, 停车后不会启动 LLM 空转. 如果 Agent 已被阻塞却没有写 STOP, 仍可能浪费剩余预算. 这是当前实验的明确限制.
 

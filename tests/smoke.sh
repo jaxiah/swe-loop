@@ -13,11 +13,13 @@ cat > "$base/mock.sh" <<'MOCK'
 set -eu
 [[ "$PWD" -ef "$CHECKOUT" ]]
 [[ $# == 3 && $1 == --model && $2 == 'model with spaces' ]]
-# On Git Bash, Nu emits a native Windows path while MSYS converts the
-# exported TASK to forward slashes. Compare equivalent spellings only.
 expected="$TASK"
-if [[ "${RUNNER_NAME:-}" != Bash ]] && command -v cygpath >/dev/null; then
-    expected=$(cygpath -w "$TASK")
+if command -v cygpath >/dev/null; then
+    if [[ "${RUNNER_NAME:-}" == Bash ]]; then
+        expected=$(cygpath -m -- "$TASK")
+    else
+        expected=$(cygpath -w -- "$TASK")
+    fi
 fi
 [[ "$3" == "Task workspace: $expected"$'\n\n'* ]]
 [[ "$3" == *'local protocol marker'* ]]
@@ -93,6 +95,20 @@ else
 fi
 if command -v pwsh >/dev/null 2>&1; then
     check_launcher PowerShell pwsh -NoProfile -File "$TASK/loop.ps1"
+    if [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ]]; then
+        rm -f -- "$TASK/STOP.md"
+        cat > "$base/mock-native.ps1" <<'MOCK_NATIVE'
+param([string] $Prompt)
+$workspace = ($Prompt -split '\r?\n', 2)[0] -replace '^Task workspace: ', ''
+if (![IO.Path]::IsPathFullyQualified($workspace) -or
+    !(Test-Path -LiteralPath (Join-Path $workspace 'loop.md') -PathType Leaf)) {
+    throw "Native backend cannot open the task workspace $workspace"
+}
+MOCK_NATIVE
+        bash "$TASK/loop.sh" 1 pwsh -NoProfile -File "$(cygpath -m -- "$base/mock-native.ps1")" 2>"$base/report"
+        check_report 1 1 budget 0
+        echo 'PASS Bash: native backend can open the prompt workspace'
+    fi
 else
     echo 'SKIP PowerShell: pwsh not installed'
 fi

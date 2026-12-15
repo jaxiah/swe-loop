@@ -6,13 +6,17 @@ if [[ $# -lt 2 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
 fi
 n=$1; shift
 task=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+prompt_task=$task
+case "$OSTYPE" in
+    msys*|cygwin*) prompt_task=$(cygpath -m -- "$task") ;;
+esac
 cd -- "$task/../../.." # <checkout>/.swe-loop/tasks/<task>
 for ((i=1; i<=n; i++)); do
     if [[ -e "$task/STOP.md" ]]; then
         printf '[swe-loop] batch used=%s/%s reason=stop_file\n' "$((i-1))" "$n" >&2
         exit 0
     fi
-    prompt=$(printf 'Task workspace: %s\n\n' "$task"; cat -- "$task/loop.md")
+    prompt=$(printf 'Task workspace: %s\n\n' "$prompt_task"; cat -- "$task/loop.md")
     printf '[swe-loop] invocation %s/%s\n' "$i" "$n" >&2
     start=$SECONDS
     code=0

@@ -289,7 +289,7 @@ The bundled Bash/Nushell/PowerShell 7 launchers add minimal argument validation,
 
 ## 8. Feedback, blockers and stopping
 
-There are several natural feedback channels without dedicated execution roles. Compiler/test/benchmark output informs the current session. Notes and progress inform future sessions. Questions bring unresolved decisions to the human. Human answers, review findings or corrections become instructions for subsequent sessions. Independent review is possible after a run, but not a mandatory in-loop Verifier.
+Compiler, test and benchmark output inform the current session. Notes and progress inform future sessions. Questions bring unresolved decisions to the human. The Control Plane writes answers, review findings and corrections in instructions. The current session can act on an applicable answer within its authority. Material changes to scope or direction wait for a stopped boundary. Independent review can take place after a run.
 
 ```mermaid
 flowchart TD
@@ -298,14 +298,19 @@ flowchart TD
     D -->|No| Q[Write or update question]
     Q --> W{Other useful authorized work?}
     W -->|Yes| T
-    W -->|No| S[Record checkpoint and STOP]
+    W -->|No| C[Save checkpoint and recheck with any authorized answer window]
     Q -.-> H[Human reviews when convenient]
     H --> I[Write authorized answer in instructions]
-    I --> C[Recheck current question and evidence]
-    C --> R[If stopped and resolved remove STOP and restart]
+    I -.-> C
+    C --> V{Current session may continue?}
+    V -->|Yes| T
+    V -->|No| S[Write STOP and exit]
+    S --> R[Review before any restart]
 ```
 
 A question can be **local** (one dependent item is blocked; independent authorized work remains) or effectively **global** (nothing meaningful can advance safely). The protocol asks the agent to continue only useful independent work for the former, and to park for the latter. Do not perform expensive speculative work based on unauthorized decisions. When waiting, avoid repeatedly writing the same question. A question may later be resolved by evidence, be superseded, or become obsolete. Maintain its current context and history; the human or later agent must check whether an answer still applies before acting. No formal question state machine, automatic validity checker or notifications are implemented.
+
+When the Control Plane plans to follow a task actively, it can authorize a short answer window in the instructions before dispatch. It runs from publication of a blocking question. After saving its checkpoint, the current session can wait once for the remaining time within its budget. Check for a stop request and an applicable written decision before continuing or parking.
 
 `STOP.md` is a tiny local addition to the disclosed directory pattern. Its content is for humans and agents, not the shell. Reasons include claimed completion awaiting review, global blocker, insufficient authority or human pause. Include evidence and the requested next action. The shell only tests existence **before starting the next session**. A file created during a session does not kill it. The protocol asks the agent to respect a stop at safe checkpoints, but it may not see it immediately. Avoid changing material instructions while the previous process is active; for urgent stopping use OS controls, then inspect partial changes. After the prior loop has exited, only the human/Planner should remove `STOP.md`, and only after handling its reason and authorizing another run. No polling or event-driven wakeup, no automatic spin while parked. If the agent fails to write STOP despite a blocker, it can still waste the remaining budget. This is an acknowledged experimental limitation.
 
