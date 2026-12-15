@@ -88,7 +88,7 @@ The Planner or human creates a workspace at `<checkout>/.swe-loop/tasks/<task-na
 
 ## Launch a batch
 
-After the human agrees to the instructions and budget, use one of the copied launchers. The shorthand is `N AGENT [MODEL [EFFORT]] [-- BACKEND_ARG ...]`. `N` limits how many fresh processes the batch can start. The launcher runs the backend from the task's checkout and supplies the task path and local protocol as the prompt. These commands assume a task named `task-a` and are run from the checkout.
+After the human agrees to the instructions and budget, use one of the copied launchers. The shorthand is `N AGENT [--yolo] [MODEL [EFFORT]] [-- BACKEND_ARG ...]`. `N` limits how many fresh processes the batch can start. The launcher runs the backend from the task's checkout and supplies the task path and local protocol as the prompt. These commands assume a task named `task-a` and are run from the checkout.
 
 ### Bash (Linux, macOS, WSL, Git Bash)
 
@@ -118,13 +118,19 @@ The launcher recognizes `codex`, `claude`, and `copilot`. It also recognizes com
 
 Omit model and effort to use the backend's configured defaults. Use `-` in the model position to specify only the effort, as in `codex - high`. The backend determines which model IDs and effort levels it supports.
 
+For an authorized unattended batch, put `--yolo` immediately after `codex` or `claude`. Codex receives `--yolo`, which bypasses approvals and its sandbox. Claude Code receives `--dangerously-skip-permissions`, which bypasses its permission prompts. The process runs with the access granted by its environment.
+
+```powershell
+pwsh -NoProfile -File .swe-loop/tasks/task-a/loop.ps1 5 claude --yolo 'deepseek-flash[1m]' high
+```
+
 Put extra backend options after `--`. This PowerShell command sets the sandbox for one batch.
 
 ```powershell
 pwsh -NoProfile -File .swe-loop/tasks/task-a/loop.ps1 10 codex gpt-6.2-sol high -- --sandbox workspace-write
 ```
 
-The launcher leaves the backend's normal configuration, skills, and permissions in effect. Verify the effective permissions in a disposable checkout before allocating a larger budget.
+The backend loads its configuration and skills and applies the effective permissions for the invocation. Verify those permissions in a disposable checkout before allocating a larger budget.
 
 In shorthand mode, Windows `.cmd` and `.bat` wrappers receive the prompt on stdin. For other executables, the prompt is a single final argument.
 
@@ -146,7 +152,7 @@ flowchart TD
     C -->|No| X
 ```
 
-Each launcher runs in the foreground. Run one loop per task. Use separate Git worktrees or checkouts for concurrent writing tasks in the same repository, with a task workspace in each. The local protocol scopes task-state reads and writes to that workspace. The backend's sandbox governs filesystem access.
+Each launcher runs in the foreground. Run one loop per task. Use separate Git worktrees or checkouts for concurrent writing tasks in the same repository, with a task workspace in each. The local protocol scopes task-state reads and writes to that workspace. Filesystem access follows the execution environment and any sandbox enforced by the backend.
 
 ## Review, stop, and resume
 

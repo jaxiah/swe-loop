@@ -2,7 +2,7 @@
 # Copy beside the task's loop.md before running.
 set -eu
 usage() {
-    echo 'Usage: bash loop.sh N AGENT [MODEL [EFFORT]] [-- ARG ...]' >&2
+    echo 'Usage: bash loop.sh N AGENT [--yolo] [MODEL [EFFORT]] [-- ARG ...]' >&2
     echo '       bash loop.sh N AGENT --raw ARG ...' >&2
     exit 2
 }
@@ -36,6 +36,19 @@ esac
 argv=("$agent" "$@")
 prompt_via_stdin=false
 first=${1-}
+yolo=
+if [[ $first == --yolo ]]; then
+    case "$family" in
+        codex)  yolo=--yolo ;;
+        claude) yolo=--dangerously-skip-permissions ;;
+    esac
+    if [[ -n $yolo ]]; then
+        shift
+        first=${1-}
+        [[ $first == -- || $first == - || $first != -* ]] || usage
+        [[ $family != codex || ( $first != exec && $first != e ) ]] || usage
+    fi
+fi
 if [[ -n $family && $first == --raw ]]; then
     shift
     argv=("$agent" "$@")
@@ -62,6 +75,7 @@ elif [[ -n $family && ( $first != -* || $first == - || $first == -- ) ]] &&
     esac
     argv=("$agent")
     if [[ $family == codex ]]; then argv+=(exec); fi
+    if [[ -n $yolo ]]; then argv+=("$yolo"); fi
     if [[ -n $model && $model != - ]]; then argv+=(--model "$model"); fi
     if [[ -n $effort ]]; then
         case "$family" in

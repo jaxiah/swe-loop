@@ -1,9 +1,9 @@
-# Usage: pwsh -NoProfile -File loop.ps1 N AGENT [MODEL [EFFORT]] [-- ARG ...]
+# Usage: pwsh -NoProfile -File loop.ps1 N AGENT [--yolo] [MODEL [EFFORT]] [-- ARG ...]
 # Use raw arguments so backend switches cannot bind to launcher parameters.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 function Show-Usage {
-    [Console]::Error.WriteLine('Usage: pwsh -NoProfile -File loop.ps1 N AGENT [MODEL [EFFORT]] [-- ARG ...]')
+    [Console]::Error.WriteLine('Usage: pwsh -NoProfile -File loop.ps1 N AGENT [--yolo] [MODEL [EFFORT]] [-- ARG ...]')
     [Console]::Error.WriteLine('       pwsh -NoProfile -File loop.ps1 N AGENT --raw ARG ...')
     exit 2
 }
@@ -24,6 +24,18 @@ $family = switch -Regex ($name) {
     '(^|-)copilot$' { 'copilot' }
 }
 $first = $backendArgs[0]
+$yolo = if ($first -ceq '--yolo') {
+    switch ($family) {
+        codex  { '--yolo' }
+        claude { '--dangerously-skip-permissions' }
+    }
+}
+if ($yolo) {
+    $backendArgs = @($backendArgs | Select-Object -Skip 1)
+    $first = $backendArgs[0]
+    if (($first -cmatch '^-.+' -and $first -cne '--') -or
+        ($family -eq 'codex' -and $first -cin 'exec', 'e')) { Show-Usage }
+}
 $shorthand = $false
 if ($family -and $first -ceq '--raw') {
     $backendArgs = @($backendArgs | Select-Object -Skip 1)
@@ -39,6 +51,7 @@ if ($family -and $first -ceq '--raw') {
     $extra = @($backendArgs | Select-Object -Skip ($separator + 1))
     $backendArgs = @(
         if ($family -eq 'codex') { 'exec' }
+        if ($yolo) { $yolo }
         if ($model -and $model -ne '-') { '--model'; $model }
         if ($effort) {
             switch ($family) {

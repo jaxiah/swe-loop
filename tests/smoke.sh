@@ -64,6 +64,10 @@ check_adapters() {
         model_reasoning_effort=high --sandbox workspace-write) "$TASK/adapter-argv"
     "${launcher[@]}" 1 "$base/team-claude.sh" sonnet medium
     diff -u <(printf '%s\n' team-claude.sh --model sonnet --effort medium -p) "$TASK/adapter-argv"
+    "${launcher[@]}" 1 "$base/team-claude.sh" --yolo 'deepseek-flash[1m]' high
+    diff -u <(printf '%s\n' team-claude.sh --dangerously-skip-permissions --model 'deepseek-flash[1m]' --effort high -p) "$TASK/adapter-argv"
+    "${launcher[@]}" 1 "$base/team-codex.sh" --yolo
+    diff -u <(printf '%s\n' team-codex.sh exec --yolo) "$TASK/adapter-argv"
     "${launcher[@]}" 1 "$base/team-copilot.sh" - xhigh -- --allow-tool=write
     diff -u <(printf '%s\n' team-copilot.sh --reasoning-effort xhigh --allow-tool=write -p) "$TASK/adapter-argv"
     "${launcher[@]}" 1 "$base/codex" exec --model legacy-model

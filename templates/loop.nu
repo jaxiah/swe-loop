@@ -1,4 +1,4 @@
-# Usage: nu loop.nu N AGENT [MODEL [EFFORT]] [-- ARG ...]
+# Usage: nu loop.nu N AGENT [--yolo] [MODEL [EFFORT]] [-- ARG ...]
 # Copy beside the task's loop.md before running.
 const task = path self .
 
@@ -9,10 +9,18 @@ export def backend-invocation [agent: string, args: list<string>, batch: bool = 
     let family = ($name | parse --regex '(^|-)(?<family>codex|claude|copilot)$'
         | get --optional 0.family | default '')
     if $family == '' { return {options: $args, stdin: false} }
+    let yolo = if ($args | get --optional 0) == '--yolo' {
+        match $family { codex => [--yolo], claude => [--dangerously-skip-permissions], _ => [] }
+    } else { [] }
+    let args = ($args | skip ($yolo | length))
     let first = ($args | get --optional 0 | default '')
-    if $first == '--raw' { return {options: ($args | skip 1), stdin: false} }
-    if (($family == codex and $first in [exec e]) or
-        ($first not-in ['-' '--'] and ($first | str starts-with '-'))) {
+    let explicit = (($family == codex and $first in [exec e]) or
+        ($first not-in ['-' '--'] and ($first | str starts-with '-')))
+    if $explicit {
+        if ($yolo | is-not-empty) {
+            error make {msg: 'Use --yolo with launcher shorthand or pass native options with --raw'}
+        }
+        if $first == '--raw' { return {options: ($args | skip 1), stdin: false} }
         return {options: $args, stdin: false}
     }
 
@@ -22,7 +30,7 @@ export def backend-invocation [agent: string, args: list<string>, batch: bool = 
     let model = ($selection | get --optional 0 | default '-')
     let effort = ($selection | get --optional 1 | default '')
     if $separator > 2 or ($effort != '' and $effort !~ '^[a-z][a-z0-9_-]*$') {
-        error make {msg: 'Usage: nu loop.nu N AGENT [MODEL [EFFORT]] [-- ARG ...]'}
+        error make {msg: 'Usage: nu loop.nu N AGENT [--yolo] [MODEL [EFFORT]] [-- ARG ...]'}
     }
     let extra = ($args | skip ($separator + 1))
     let model_args = if $model not-in ['', '-'] { [--model $model] } else { [] }
@@ -39,7 +47,7 @@ export def backend-invocation [agent: string, args: list<string>, batch: bool = 
         [codex false] | [copilot true] => []
         _ => [-p]
     }
-    {options: [...$start ...$model_args ...$effort_args ...$extra ...$end], stdin: $batch}
+    {options: [...$start ...$yolo ...$model_args ...$effort_args ...$extra ...$end], stdin: $batch}
 }
 
 def --wrapped main [n: int, agent: string, ...args: string] {

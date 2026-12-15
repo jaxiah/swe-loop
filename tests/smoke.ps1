@@ -98,6 +98,9 @@ ConvertTo-Json -InputObject (@($MyInvocation.MyCommand.Name) + $args) -Compress
     Test-Adapter 'team-codex.ps1' @('model with spaces','high','--','--sandbox','workspace-write') @(
         'exec','--model','model with spaces','-c','model_reasoning_effort=high','--sandbox','workspace-write')
     Test-Adapter 'team-claude.ps1' @('sonnet','medium') @('--model','sonnet','--effort','medium','-p')
+    Test-Adapter 'team-claude.ps1' @('--yolo','deepseek-flash[1m]','high') @(
+        '--dangerously-skip-permissions','--model','deepseek-flash[1m]','--effort','high','-p')
+    Test-Adapter 'team-codex.ps1' @('--yolo') @('exec','--yolo')
     Test-Adapter 'team-copilot.ps1' @('-','xhigh') @('--reasoning-effort','xhigh','-p')
     Test-Adapter 'codex.ps1' @() @('exec')
     Write-Output 'PASS PowerShell agent shorthand and original command names'
