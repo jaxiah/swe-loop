@@ -52,6 +52,20 @@ export def backend-invocation [agent: string, args: list<string>, batch: bool = 
 
 def --wrapped main [n: int, agent: string, ...args: string] {
     if $n <= 0 { error make {msg: "N must be positive"} }
+    let bounds = ([$env.SWE_LOOP_NOT_BEFORE? $env.SWE_LOOP_DEADLINE?] | each {|entry|
+        let value = ($entry | default '' | into string)
+        if $value == '' { 0 } else {
+            if $value !~ '^[1-9][0-9]{0,9}\z' {
+                error make {msg: '[swe-loop] invalid launch window: use ordered positive Unix seconds'}
+            }
+            $value | into int
+        }
+    })
+    let not_before = $bounds.0
+    let deadline = $bounds.1
+    if $deadline > 0 and $not_before >= $deadline {
+        error make {msg: '[swe-loop] invalid launch window: use ordered positive Unix seconds'}
+    }
     cd ($task | path join '..' '..' '..' | path expand)
     # Windows batch wrappers cannot safely forward a multiline argument.
     let batch = if $nu.os-info.name == windows {
@@ -69,8 +83,14 @@ def --wrapped main [n: int, agent: string, ...args: string] {
         }
         let protocol = (open --raw ($task | path join 'loop.md'))
         let prompt = $"Task workspace: ($task)\n\n($protocol)"
-        print --stderr $"[swe-loop] invocation ($i)/($n)"
         let start = (date now)
+        let now = (($start | into int) // 1000000000)
+        let reason = if $now < $not_before { 'before_window' } else if $deadline > 0 and $now >= $deadline { 'window_closed' } else { '' }
+        if $reason != '' {
+            print --stderr $"[swe-loop] batch used=($i - 1)/($n) reason=($reason)"
+            return
+        }
+        print --stderr $"[swe-loop] invocation ($i)/($n) started_epoch=($now)"
         # Keep stdout streaming. In scripts Nu throws on a nonzero child exit.
         let code = try {
             if $invocation.stdin {

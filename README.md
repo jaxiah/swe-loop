@@ -174,7 +174,9 @@ Read `questions/`, `notes/`, and `progress/` when convenient. Write agreed answe
 
 The human or agent can create `STOP.md` with a reason. The launcher checks for it before starting another invocation. The current session exits at its own safe boundary. To restart, wait for the batch to exit, inspect the state, resolve the reason, and remove `STOP.md` if authorized. Rerun with a new finite budget. After a process failure or budget exhaustion, inspect the actual state before deciding whether to rerun.
 
-All three launchers write a result line to stderr after each child returns and a batch summary on a normal stop or child failure. The reason is `backend_error` (nonzero child exit), `stop_file` (inspect `STOP.md`), or `budget` (no calls left), in that priority order. A pre-existing stop consumes zero calls. Elapsed seconds are approximate. Setup errors and external interruptions can leave incomplete logs. Accept the result after reviewing the artifacts.
+All three launchers write an invocation line with `started_epoch` just before attempting to start the backend, a result line with the child exit code and elapsed seconds when it returns, and a batch summary. The summary can report `backend_error`, `stop_file`, `budget`, or a launch-window reason. A pre-existing stop consumes zero calls. Setup errors and external interruptions can leave incomplete logs. Check an unmatched invocation against host evidence before classifying it. Review the artifacts independently of process exit and backend output.
+
+Optional environment variables `SWE_LOOP_NOT_BEFORE` and `SWE_LOOP_DEADLINE` accept positive Unix seconds (up to ten digits, with start strictly before end if both are set). Empty values omit a bound. Before each fresh invocation, the launcher checks `STOP.md` and the window. An invocation before the start or at/after the deadline returns a batch summary with `before_window` or `window_closed` and exits normally without consuming that invocation. Invalid bounds fail before launch. The deadline governs launch eligibility. Use a backend or host supervisor if already-running work must stop at the deadline.
 
 ## Tests
 

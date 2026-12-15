@@ -287,6 +287,8 @@ Bash、Nushell 和 PowerShell 7 启动器会检查参数、定位 checkout、把
 
 `N` 只计算本批次尝试启动的 Agent Invocation 数量, 不代表完成的工作数, 费用限制, 时间限制, Tool Call/Turn 限制或完成条件. 新一轮执行使用新的有限预算, 不是恢复对话; 终端 Counter 会重置, 历史 Progress 由唯一命名的文件表示. 如有需要, 由 CLI 或 OS 设置单 Session 资源限制. 一个永不退出的 Session 可能卡住整批任务, Harness 没有内建 Timeout 和 Process-tree Manager. 日志为普通终端输出, 可自行捕获. Launcher 不实现原始 Slide 中省略的 record/commit/sync, 记录由协议负责, Git 操作必须遵守实际授权.
 
+Launcher 可在每次 Fresh Invocation 前检查可选的开始时间和截止时间。已启动进程的硬截止由 Host 或 Backend 执行，任务资源的访问由任务环境管理。环境变量和日志约定见 [Launcher 使用说明](README.md)。
+
 ## 8. Feedback, Blocker 和停止恢复
 
 编译器、测试和 Benchmark 为当前会话提供反馈，Notes 和 Progress 为后续会话保留证据。Questions 把未解决的决策反馈给 Human。控制面在 Instructions 写入答复、审查结果和纠正意见。当前会话读取适用答复后，可在已授权的范围内继续。范围或方向的重大调整在停车边界进行。执行结束后可以独立复验。

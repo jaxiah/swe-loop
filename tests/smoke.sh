@@ -27,6 +27,8 @@ printf '%s\n' "$$" >> "$TASK/calls"
 case "${MODE:-normal}" in
     stop) printf 'Human decision needed\n' > "$TASK/STOP.md" ;;
     fail) exit 7 ;;
+    wait_for_deadline)
+        while (( $(date +%s) < SWE_LOOP_DEADLINE )); do sleep 0.2; done ;;
 esac
 MOCK
 printf '\nlocal protocol marker\n' >> "$TASK/loop.md"
@@ -127,6 +129,21 @@ check_launcher() {
     MODE=stop "${launcher[@]}" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 1 1 stop_file 0
     echo "PASS $name: STOP on last call and batch reporting"
+    rm -f "$TASK/calls" "$TASK/STOP.md"
+    SWE_LOOP_NOT_BEFORE=9999999999 "${launcher[@]}" 3 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
+    check_report 0 3 before_window 0
+    SWE_LOOP_DEADLINE=1 "${launcher[@]}" 3 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
+    check_report 0 3 window_closed 0
+    if SWE_LOOP_NOT_BEFORE=2 SWE_LOOP_DEADLINE=2 "${launcher[@]}" 3 bash "$base/mock.sh" --model 'model with spaces'; then
+        echo 'FAIL: invalid launch window accepted' >&2; exit 1
+    fi
+    [[ ! -e "$TASK/calls" ]]
+    MODE=wait_for_deadline SWE_LOOP_DEADLINE=$(( $(date +%s) + 8 )) \
+        "${launcher[@]}" 3 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
+    check_report 1 3 window_closed 0
+    grep -Eq '^\[swe-loop\] invocation 1/3 started_epoch=[0-9]+$' "$base/report"
+    [[ $(wc -l < "$TASK/calls") -eq 1 ]]
+    echo "PASS $name: launch window checked again after a child returns"
     if [[ $name == Bash || ( "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ) ]]; then
         check_adapters "${launcher[@]}"
         echo "PASS $name: agent shorthand, prefixed commands, and native arguments"

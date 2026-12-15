@@ -15,6 +15,14 @@ if ($args.Count -lt 2 -or $args[0] -notmatch '^[1-9][0-9]*$' -or
 $task = $PSScriptRoot
 $agent = $args[1]
 $backendArgs = @($args | Select-Object -Skip 2)
+$notBefore = $env:SWE_LOOP_NOT_BEFORE
+$deadline = $env:SWE_LOOP_DEADLINE
+if (($notBefore -and $notBefore -cnotmatch '^[1-9][0-9]{0,9}\z') -or
+    ($deadline -and $deadline -cnotmatch '^[1-9][0-9]{0,9}\z') -or
+    ($notBefore -and $deadline -and [long]$notBefore -ge [long]$deadline)) {
+    [Console]::Error.WriteLine('[swe-loop] invalid launch window: use ordered positive Unix seconds')
+    exit 2
+}
 
 # Inspect the name for dispatch and keep the original command for lookup.
 $name = ($agent -split '[/\\]')[-1] -replace '\.(exe|cmd|bat|ps1|com|sh|nu)$'
@@ -75,8 +83,15 @@ try {
             exit 0
         }
         $promptText = "Task workspace: $task" + "`n`n" + [IO.File]::ReadAllText($protocol)
-        [Console]::Error.WriteLine("[swe-loop] invocation $i/$budget")
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $reason = if ($notBefore -and $now -lt [long]$notBefore) { 'before_window' }
+                  elseif ($deadline -and $now -ge [long]$deadline) { 'window_closed' }
+        if ($reason) {
+            [Console]::Error.WriteLine("[swe-loop] batch used=$($i-1)/$budget reason=$reason")
+            exit 0
+        }
         $command = Get-Command -Name $agent -CommandType Application,ExternalScript -ErrorAction Stop | Select-Object -First 1
+        [Console]::Error.WriteLine("[swe-loop] invocation $i/$budget started_epoch=$now")
         $clock = [Diagnostics.Stopwatch]::StartNew()
         if ($command.CommandType -eq 'ExternalScript') {
             # npm may expose a .ps1 shim. Keep it outside the launcher's process.

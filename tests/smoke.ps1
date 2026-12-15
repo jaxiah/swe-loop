@@ -18,6 +18,8 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
         preexisting { '0/4 reason=stop_file' }
         stop { "1/$Budget reason=stop_file" }
         failure { '1/4 reason=backend_error' }
+        early { '0/4 reason=before_window' }
+        expired { '0/4 reason=window_closed' }
     }
     if ($report -and "[swe-loop] batch used=$report" -notin [string[]]$output) {
         throw "Unexpected report for $Mode. $output"
@@ -25,6 +27,9 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
     if ($Mode -in 'budget','stop','failure' -and
         -not ($output -match "result invocation=1/$Budget exit=$Code elapsed_s=[0-9]+$")) {
         throw "Missing child result for $Mode"
+    }
+    if ($Mode -eq 'budget' -and -not ($output -match 'invocation 1/3 started_epoch=[0-9]+$')) {
+        throw 'Missing invocation timestamp'
     }
     $ids = @(Get-Content -LiteralPath $calls)
     if ($ids.Count -ne $Total -or @($ids | Sort-Object -Unique).Count -ne $Total) {
@@ -92,6 +97,21 @@ if ($mode -eq 'failure') { exit 7 }
     Test-Invocation invalid 0 2 7
     Test-Invocation stop 1 0 8
     Remove-Item -LiteralPath $stop
+    $savedStart = $env:SWE_LOOP_NOT_BEFORE
+    $savedDeadline = $env:SWE_LOOP_DEADLINE
+    try {
+        $env:SWE_LOOP_NOT_BEFORE = '9999999999'
+        $env:SWE_LOOP_DEADLINE = $null
+        Test-Invocation early 4 0 8
+        $env:SWE_LOOP_NOT_BEFORE = $null
+        $env:SWE_LOOP_DEADLINE = '1'
+        Test-Invocation expired 4 0 8
+        $env:SWE_LOOP_NOT_BEFORE = '1'
+        Test-Invocation invalid_window 4 2 8
+    } finally {
+        $env:SWE_LOOP_NOT_BEFORE = $savedStart
+        $env:SWE_LOOP_DEADLINE = $savedDeadline
+    }
     [IO.File]::WriteAllText("$base/adapter.ps1", @'
 ConvertTo-Json -InputObject (@($MyInvocation.MyCommand.Name) + $args) -Compress
 '@)

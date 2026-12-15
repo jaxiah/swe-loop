@@ -12,6 +12,14 @@ fi
 n=$1
 agent=$2
 shift 2
+not_before=${SWE_LOOP_NOT_BEFORE:-}
+deadline=${SWE_LOOP_DEADLINE:-}
+if [[ -n $not_before && ! $not_before =~ ^[1-9][0-9]{0,9}$ ]] ||
+   [[ -n $deadline && ! $deadline =~ ^[1-9][0-9]{0,9}$ ]] ||
+   { [[ -n $not_before && -n $deadline ]] && ((not_before >= deadline)); }; then
+    echo '[swe-loop] invalid launch window: use ordered positive Unix seconds' >&2
+    exit 2
+fi
 
 task=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 prompt_task=$task
@@ -97,7 +105,18 @@ for ((i=1; i<=n; i++)); do
         exit 0
     fi
     prompt=$(printf 'Task workspace: %s\n\n' "$prompt_task"; cat -- "$task/loop.md")
-    printf '[swe-loop] invocation %s/%s\n' "$i" "$n" >&2
+    now=$(date +%s)
+    reason=
+    if [[ -n $not_before ]] && ((now < not_before)); then
+        reason=before_window
+    elif [[ -n $deadline ]] && ((now >= deadline)); then
+        reason=window_closed
+    fi
+    if [[ -n $reason ]]; then
+        printf '[swe-loop] batch used=%s/%s reason=%s\n' "$((i-1))" "$n" "$reason" >&2
+        exit 0
+    fi
+    printf '[swe-loop] invocation %s/%s started_epoch=%s\n' "$i" "$n" "$now" >&2
     start=$SECONDS
     code=0
     if [[ $prompt_via_stdin == true ]]; then

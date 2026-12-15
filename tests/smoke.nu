@@ -48,6 +48,8 @@ def invoke [task: string, mode: string, budget: int, code: int, count: int] {
         preexisting => '0/4 reason=stop_file'
         stop => $"1/($budget) reason=stop_file"
         failure => '1/4 reason=backend_error'
+        early => '0/4 reason=before_window'
+        expired => '0/4 reason=window_closed'
         _ => ''
     }
     if $report != '' and $"[swe-loop] batch used=($report)" not-in ($result.stderr | lines) {
@@ -55,6 +57,9 @@ def invoke [task: string, mode: string, budget: int, code: int, count: int] {
     }
     if $mode in [budget stop failure] and $"result invocation=1/($budget) exit=($code) elapsed_s=" not-in $result.stderr {
         error make $"Missing child result for ($mode)"
+    }
+    if $mode == budget and $result.stderr !~ 'invocation 1/3 started_epoch=[0-9]+' {
+        error make 'Missing invocation timestamp'
     }
     let calls = (open --raw ($task | path join calls) | lines)
     if ($calls | length) != $count or ($calls | uniq | length) != $count {
@@ -89,6 +94,9 @@ def --wrapped main [task: string, mode: string, ...argv: string] {
     invoke $task invalid 0 1 7
     invoke $task stop 1 0 8
     rm --permanent $stop
+    with-env {SWE_LOOP_NOT_BEFORE: '9999999999', SWE_LOOP_DEADLINE: ''} { invoke $task early 4 0 8 }
+    with-env {SWE_LOOP_NOT_BEFORE: '', SWE_LOOP_DEADLINE: '1'} { invoke $task expired 4 0 8 }
+    with-env {SWE_LOOP_NOT_BEFORE: '1', SWE_LOOP_DEADLINE: '1'} { invoke $task invalid_window 4 1 8 }
     rm --permanent ($task | path join loop.md)
     invoke $task missing 1 1 8
 }
