@@ -48,6 +48,7 @@ def invoke [task: string, mode: string, budget: int, code: int, count: int] {
         preexisting => '0/4 reason=stop_file'
         stop => $"1/($budget) reason=stop_file"
         failure => '1/4 reason=backend_error'
+        stop_and_fail => '1/4 reason=backend_error'
         early => '0/4 reason=before_window'
         expired => '0/4 reason=window_closed'
         _ => ''
@@ -55,8 +56,11 @@ def invoke [task: string, mode: string, budget: int, code: int, count: int] {
     if $report != '' and $"[swe-loop] batch used=($report)" not-in ($result.stderr | lines) {
         error make $"Unexpected report for ($mode): ($result.stderr)"
     }
-    if $mode in [budget stop failure] and $"result invocation=1/($budget) exit=($code) elapsed_s=" not-in $result.stderr {
+    if $mode in [budget stop failure stop_and_fail] and $"result invocation=1/($budget) exit=($code) elapsed_s=" not-in $result.stderr {
         error make $"Missing child result for ($mode)"
+    }
+    if $mode == stop_and_fail and '[swe-loop] stop_file present_after_backend_error=true' not-in ($result.stderr | lines) {
+        error make 'Missing STOP observation'
     }
     if $mode == budget and $result.stderr !~ 'invocation 1/3 started_epoch=[0-9]+' {
         error make 'Missing invocation timestamp'
@@ -79,8 +83,8 @@ def --wrapped main [task: string, mode: string, ...argv: string] {
     if $env.PWD != ($task | path join .. .. .. | path expand) { exit 8 }
     if $argv != ['--model' 'model with spaces' $expected] or 'local protocol marker' not-in $expected { exit 9 }
     $"($nu.pid)\n" | save --append ($task | path join calls)
-    if $mode == stop { 'pause' | save ($task | path join STOP.md) }
-    if $mode == failure { exit 7 }
+    if $mode in [stop stop_and_fail] { 'pause' | save ($task | path join STOP.md) }
+    if $mode in [failure stop_and_fail] { exit 7 }
 }
 '# | save ($task | path join mock.nu)
     invoke $task budget 3 0 3
@@ -97,8 +101,10 @@ def --wrapped main [task: string, mode: string, ...argv: string] {
     with-env {SWE_LOOP_NOT_BEFORE: '9999999999', SWE_LOOP_DEADLINE: ''} { invoke $task early 4 0 8 }
     with-env {SWE_LOOP_NOT_BEFORE: '', SWE_LOOP_DEADLINE: '1'} { invoke $task expired 4 0 8 }
     with-env {SWE_LOOP_NOT_BEFORE: '1', SWE_LOOP_DEADLINE: '1'} { invoke $task invalid_window 4 1 8 }
+    invoke $task stop_and_fail 4 7 9
+    rm --permanent $stop
     rm --permanent ($task | path join loop.md)
-    invoke $task missing 1 1 8
+    invoke $task missing 1 1 9
 }
 check-adapters
 let tmp = (mktemp -d)

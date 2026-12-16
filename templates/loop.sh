@@ -126,6 +126,9 @@ for ((i=1; i<=n; i++)); do
     fi
     printf '[swe-loop] result invocation=%s/%s exit=%s elapsed_s=%s\n' "$i" "$n" "$code" "$((SECONDS-start))" >&2
     if ((code != 0)); then
+        if [[ -e "$task/STOP.md" ]]; then
+            printf '[swe-loop] stop_file present_after_backend_error=true\n' >&2
+        fi
         printf '[swe-loop] batch used=%s/%s reason=backend_error\n' "$i" "$n" >&2
         exit "$code"
     fi

@@ -18,15 +18,19 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
         preexisting { '0/4 reason=stop_file' }
         stop { "1/$Budget reason=stop_file" }
         failure { '1/4 reason=backend_error' }
+        stop_and_fail { '1/4 reason=backend_error' }
         early { '0/4 reason=before_window' }
         expired { '0/4 reason=window_closed' }
     }
     if ($report -and "[swe-loop] batch used=$report" -notin [string[]]$output) {
         throw "Unexpected report for $Mode. $output"
     }
-    if ($Mode -in 'budget','stop','failure' -and
+    if ($Mode -in 'budget','stop','failure','stop_and_fail' -and
         -not ($output -match "result invocation=1/$Budget exit=$Code elapsed_s=[0-9]+$")) {
         throw "Missing child result for $Mode"
+    }
+    if ($Mode -eq 'stop_and_fail' -and '[swe-loop] stop_file present_after_backend_error=true' -notin [string[]]$output) {
+        throw 'Missing STOP observation'
     }
     if ($Mode -eq 'budget' -and -not ($output -match 'invocation 1/3 started_epoch=[0-9]+$')) {
         throw 'Missing invocation timestamp'
@@ -82,8 +86,8 @@ if ($args.Count -ne 6 -or $PWD.Path -ne $checkout -or $option -ne '--model' -or 
 $expected = "Task workspace: $task" + [char]10 + [char]10 + [IO.File]::ReadAllText("$task/loop.md")
 if ($promptText -cne $expected -or $promptText -notlike '*local protocol marker*') { exit 9 }
 Add-Content -LiteralPath "$task/calls" -Value $PID
-if ($mode -eq 'stop') { Set-Content -LiteralPath "$task/STOP.md" -Value 'pause' }
-if ($mode -eq 'failure') { exit 7 }
+if ($mode -in 'stop','stop_and_fail') { Set-Content -LiteralPath "$task/STOP.md" -Value 'pause' }
+if ($mode -in 'failure','stop_and_fail') { exit 7 }
 '@
     [IO.File]::WriteAllText($mock, $mockText)
     Test-Invocation budget 3 0 3
@@ -112,6 +116,8 @@ if ($mode -eq 'failure') { exit 7 }
         $env:SWE_LOOP_NOT_BEFORE = $savedStart
         $env:SWE_LOOP_DEADLINE = $savedDeadline
     }
+    Test-Invocation stop_and_fail 4 7 9
+    Remove-Item -LiteralPath $stop
     [IO.File]::WriteAllText("$base/adapter.ps1", @'
 ConvertTo-Json -InputObject (@($MyInvocation.MyCommand.Name) + $args) -Compress
 '@)
@@ -136,7 +142,7 @@ ConvertTo-Json -InputObject (@($args) + @($promptText)) -Compress
         Write-Output 'PASS PowerShell Windows batch wrappers receive their prompt on stdin'
     }
     Remove-Item -LiteralPath "$task/loop.md"
-    Test-Invocation missing 1 1 8
+    Test-Invocation missing 1 1 9
 } finally {
     if ((Split-Path -Parent $base) -eq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
         (Split-Path -Leaf $base) -match '^swe-smoke-[0-9a-f]{32}$') {

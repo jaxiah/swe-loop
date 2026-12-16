@@ -106,6 +106,9 @@ def --wrapped main [n: int, agent: string, ...args: string] {
         let seconds = (((date now) - $start) // 1sec)
         print --stderr $"[swe-loop] result invocation=($i)/($n) exit=($code) elapsed_s=($seconds)"
         if $code != 0 {
+            if ($stop | path exists) {
+                print --stderr '[swe-loop] stop_file present_after_backend_error=true'
+            }
             print --stderr $"[swe-loop] batch used=($i)/($n) reason=backend_error"
             exit $code
         }

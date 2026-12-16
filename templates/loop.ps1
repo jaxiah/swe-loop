@@ -111,6 +111,9 @@ try {
         $seconds = [Math]::Floor($clock.Elapsed.TotalSeconds)
         [Console]::Error.WriteLine("[swe-loop] result invocation=$i/$budget exit=$code elapsed_s=$seconds")
         if ($code -ne 0) {
+            if (Test-Path -LiteralPath $stop) {
+                [Console]::Error.WriteLine('[swe-loop] stop_file present_after_backend_error=true')
+            }
             [Console]::Error.WriteLine("[swe-loop] batch used=$i/$budget reason=backend_error")
             exit $code
         }

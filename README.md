@@ -174,9 +174,13 @@ Read `questions/`, `notes/`, and `progress/` when convenient. Write agreed answe
 
 The human or agent can create `STOP.md` with a reason. The launcher checks for it before starting another invocation. The current session exits at its own safe boundary. To restart, wait for the batch to exit, inspect the state, resolve the reason, and remove `STOP.md` if authorized. Rerun with a new finite budget. After a process failure or budget exhaustion, inspect the actual state before deciding whether to rerun.
 
-All three launchers write an invocation line with `started_epoch` just before attempting to start the backend, a result line with the child exit code and elapsed seconds when it returns, and a batch summary. The summary can report `backend_error`, `stop_file`, `budget`, or a launch-window reason. A pre-existing stop consumes zero calls. Setup errors and external interruptions can leave incomplete logs. Check an unmatched invocation against host evidence before classifying it. Review the artifacts independently of process exit and backend output.
+All three launchers write an invocation line with `started_epoch` just before attempting to start the backend, a result line with the child exit code and elapsed seconds when it returns, and a batch summary. The summary can report `backend_error`, `stop_file`, `budget`, or a launch-window reason. When a nonzero child exit coincides with a stop file, the launcher reports both facts and returns the child code. A pre-existing stop consumes zero calls. Setup errors and external interruptions can leave incomplete logs. Check an unmatched invocation against host evidence before classifying it. Review the artifacts independently of process exit and backend output.
 
 Optional environment variables `SWE_LOOP_NOT_BEFORE` and `SWE_LOOP_DEADLINE` accept positive Unix seconds (up to ten digits, with start strictly before end if both are set). Empty values omit a bound. Before each fresh invocation, the launcher checks `STOP.md` and the window. An invocation before the start or at/after the deadline returns a batch summary with `before_window` or `window_closed` and exits normally without consuming that invocation. Invalid bounds fail before launch. The deadline governs launch eligibility. Use a backend or host supervisor if already-running work must stop at the deadline.
+
+## Optional Claude Code reminder
+
+The [Claude Code reminder](docs/claude-state-reminder.md) can notify an active session of changes to its task files when a Bash or PowerShell tool returns. The core loop runs with task files and a shell launcher.
 
 ## Tests
 
@@ -189,6 +193,8 @@ All tests use disposable directories and local mock processes. They run without 
 | PowerShell 7 | `pwsh -NoProfile -File tests/install.ps1` | `pwsh -NoProfile -File tests/smoke.ps1` |
 
 The Bash smoke suite also exercises Nushell and PowerShell when available. Launcher tests cover bounded fresh invocations, argument forwarding, shorthand mappings, both stop paths, manual restart, child failure, invalid budgets, and a missing protocol. Installer tests cover repeated installation, upgrades, local file protection, and independent task snapshots.
+
+Run `python -B -m unittest discover -s tests -p 'test_claude_state_hook.py'` to test the optional reminder with local fixtures.
 
 The first Windows pilot used Nushell 0.116.1 and Codex CLI 0.177.4 with an explicit model and the workspace-write sandbox. Ignoring user configuration on that host also dropped the Windows sandbox selection. Verify the effective sandbox and an actual write in a disposable checkout whenever you change CLI settings. If a test runner needs a writable temporary directory, give each run a separate directory under the task's `scratch/`.
 

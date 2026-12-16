@@ -27,6 +27,7 @@ printf '%s\n' "$$" >> "$TASK/calls"
 case "${MODE:-normal}" in
     stop) printf 'Human decision needed\n' > "$TASK/STOP.md" ;;
     fail) exit 7 ;;
+    stop_and_fail) printf 'Pause\n' > "$TASK/STOP.md"; exit 7 ;;
     wait_for_deadline)
         while (( $(date +%s) < SWE_LOOP_DEADLINE )); do sleep 0.2; done ;;
 esac
@@ -144,6 +145,13 @@ check_launcher() {
     grep -Eq '^\[swe-loop\] invocation 1/3 started_epoch=[0-9]+$' "$base/report"
     [[ $(wc -l < "$TASK/calls") -eq 1 ]]
     echo "PASS $name: launch window checked again after a child returns"
+    local code=0
+    MODE=stop_and_fail "${launcher[@]}" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report" || code=$?
+    [[ "$code" -eq 7 && $(wc -l < "$TASK/calls") -eq 2 ]]
+    check_report 1 4 backend_error 7
+    grep -Fxq '[swe-loop] stop_file present_after_backend_error=true' "$base/report"
+    rm "$TASK/STOP.md"
+    echo "PASS $name: STOP and backend failure are both reported"
     if [[ $name == Bash || ( "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ) ]]; then
         check_adapters "${launcher[@]}"
         echo "PASS $name: agent shorthand, prefixed commands, and native arguments"
