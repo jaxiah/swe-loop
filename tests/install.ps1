@@ -24,27 +24,18 @@ try {
     & "$source/install.ps1" -SkillsDir $skills
     & "$source/install.ps1" -SkillsDir $skills
     if (!(Test-Path "$target/agents/openai.yaml") -or (Test-Path "$target/install.ps1")) { throw 'Package contents' }
-    foreach ($name in 'loop.md','loop.sh','loop.nu','loop.ps1') {
+    foreach ($name in 'loop.md','loop.sh','loop.ps1') {
         if ((Get-FileHash "$target/templates/$name").Hash -ne (Get-FileHash "$source/templates/$name").Hash) {
             throw "Template mismatch for $name"
         }
     }
-    # Recreate the eight-file snapshot from before the PowerShell launcher.
-    $manifest = "$target/.swe-loop-install.json"
-    $old = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
-    $old.PSObject.Properties.Remove('templates/loop.ps1')
-    [IO.File]::WriteAllText($manifest, ($old | ConvertTo-Json))
-    Remove-Item -LiteralPath "$target/templates/loop.ps1"
-    Assert-InstallRefused 'Rerun with' $false
-    & "$source/install.ps1" -SkillsDir $skills -Update
-    if (!(Test-Path "$target/templates/loop.ps1")) { throw 'Legacy migration failed' }
     Copy-Item -LiteralPath "$target/templates/loop.md" -Destination "$tmp/task.md"
     Add-Content -LiteralPath "$source/templates/loop.md" -Value 'new revision'
     Assert-InstallRefused 'Rerun with' $false
     [IO.File]::WriteAllText("$target/local.txt", 'keep')
     Assert-InstallRefused 'Unexpected files'
     Remove-Item -LiteralPath "$target/local.txt"
-    if ($IsWindows) {
+    if ([IO.Path]::DirectorySeparatorChar -eq '\') {
         # Simulate an interrupted update after the first changed file.
         $before = (Get-FileHash "$target/SKILL.md").Hash
         Add-Content -LiteralPath "$source/SKILL.md" -Value 'changed entry point'

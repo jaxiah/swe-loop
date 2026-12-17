@@ -32,7 +32,7 @@ cd -- "$task/../../.." # <checkout>/.swe-loop/tasks/<task>
 name=${agent//\\//}
 name=$(printf '%s' "${name##*/}" | tr '[:upper:]' '[:lower:]')
 case "$name" in
-    *.exe|*.cmd|*.bat|*.ps1|*.com|*.sh|*.nu) name=${name%.*} ;;
+    *.exe|*.cmd|*.bat|*.ps1|*.com|*.sh) name=${name%.*} ;;
 esac
 family=
 case "$name" in

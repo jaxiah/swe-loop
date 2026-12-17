@@ -7,7 +7,7 @@ trap 'rm -rf -- "$base"' EXIT
 export CHECKOUT="$base/project with spaces"
 export TASK="$CHECKOUT/.swe-loop/tasks/task-a"
 mkdir -p "$TASK" "$base/elsewhere"
-cp "$root/templates/"loop.{md,sh,nu,ps1} "$TASK/"
+cp "$root/templates/"loop.{md,sh} "$TASK/"
 # Use a mock that checks working directory, argument boundaries and local prompt.
 cat > "$base/mock.sh" <<'MOCK'
 set -eu
@@ -15,11 +15,7 @@ set -eu
 [[ $# == 3 && $1 == --model && $2 == 'model with spaces' ]]
 expected="$TASK"
 if command -v cygpath >/dev/null; then
-    if [[ "${RUNNER_NAME:-}" == Bash ]]; then
-        expected=$(cygpath -m -- "$TASK")
-    else
-        expected=$(cygpath -w -- "$TASK")
-    fi
+    expected=$(cygpath -m -- "$TASK")
 fi
 [[ "$3" == "Task workspace: $expected"$'\n\n'* ]]
 [[ "$3" == *'local protocol marker'* ]]
@@ -86,7 +82,6 @@ check_adapters() {
 
 check_launcher() {
     local name=$1; shift
-    export RUNNER_NAME="$name"
     local -a launcher=("$@")
     unset MODE || true
     rm -f "$TASK/calls" "$TASK/STOP.md"
@@ -152,38 +147,30 @@ check_launcher() {
     grep -Fxq '[swe-loop] stop_file present_after_backend_error=true' "$base/report"
     rm "$TASK/STOP.md"
     echo "PASS $name: STOP and backend failure are both reported"
-    if [[ $name == Bash || ( "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ) ]]; then
-        check_adapters "${launcher[@]}"
-        echo "PASS $name: agent shorthand, prefixed commands, and native arguments"
-    fi
+    check_adapters "${launcher[@]}"
+    echo "PASS $name: agent shorthand, prefixed commands, and native arguments"
 }
 check_launcher Bash bash "$TASK/loop.sh"
-if command -v nu >/dev/null 2>&1; then
-    check_launcher Nushell nu --no-config-file "$TASK/loop.nu"
-else
-    echo 'SKIP Nushell: nu not installed'
-fi
-if command -v pwsh >/dev/null 2>&1; then
-    check_launcher PowerShell pwsh -NoProfile -File "$TASK/loop.ps1"
-    if [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ]]; then
+if [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ]]; then
+    windows_shell=powershell.exe
+    if ! command -v "$windows_shell" >/dev/null 2>&1; then windows_shell=pwsh; fi
+    if command -v "$windows_shell" >/dev/null 2>&1; then
         rm -f -- "$TASK/STOP.md"
         cat > "$base/mock-native.ps1" <<'MOCK_NATIVE'
 param([string] $Prompt)
 $workspace = ($Prompt -split '\r?\n', 2)[0] -replace '^Task workspace: ', ''
-if (![IO.Path]::IsPathFullyQualified($workspace) -or
+if ($workspace -notmatch '^[A-Za-z]:[/\\]' -or
     !(Test-Path -LiteralPath (Join-Path $workspace 'loop.md') -PathType Leaf)) {
     throw "Native backend cannot open the task workspace $workspace"
 }
 MOCK_NATIVE
-        bash "$TASK/loop.sh" 1 pwsh -NoProfile -File "$(cygpath -m -- "$base/mock-native.ps1")" 2>"$base/report"
+        bash "$TASK/loop.sh" 1 "$windows_shell" -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -m -- "$base/mock-native.ps1")" 2>"$base/report"
         check_report 1 1 budget 0
         echo 'PASS Bash: native backend can open the prompt workspace'
-        cat > "$base/team-codex.cmd" <<'MOCK_BATCH'
-@echo off
-pwsh -NoProfile -File "%~dp0mock-batch.ps1" %*
-MOCK_BATCH
+        printf '%s\n' '@echo off' 'set "SWE_TEST_BATCH_ARGS=%*"' \
+            "$windows_shell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0mock-batch.ps1\"" > "$base/team-codex.cmd"
         cat > "$base/mock-batch.ps1" <<'MOCK_BATCH_NATIVE'
-if (($args -join '|') -cne 'exec|-c|model_reasoning_effort=high|-') { exit 8 }
+if ($env:SWE_TEST_BATCH_ARGS -cne 'exec -c model_reasoning_effort=high -') { exit 8 }
 $promptText = [Console]::In.ReadToEnd()
 if ($promptText -notlike 'Task workspace: *local protocol marker*') { exit 9 }
 MOCK_BATCH_NATIVE
@@ -191,12 +178,5 @@ MOCK_BATCH_NATIVE
         bash "$TASK/loop.sh" 1 "$batch" - high 2>"$base/report"
         check_report 1 1 budget 0
         echo 'PASS Bash: Windows batch wrapper receives its prompt on stdin'
-        if command -v nu >/dev/null 2>&1; then
-            nu --no-config-file "$TASK/loop.nu" 1 "$batch" - high 2>"$base/report"
-            check_report 1 1 budget 0
-            echo 'PASS Nushell: Windows batch wrapper receives its prompt on stdin'
-        fi
     fi
-else
-    echo 'SKIP PowerShell: pwsh not installed'
 fi

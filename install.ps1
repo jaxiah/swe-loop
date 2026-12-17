@@ -5,9 +5,8 @@ param(
     [switch]$Update
 )
 $ErrorActionPreference = 'Stop'
-$legacy = @('SKILL.md','agents/openai.yaml','planner.md','DESIGN.md','DESIGN_zh.md',
-           'templates/loop.md','templates/loop.sh','templates/loop.nu')
-$files = $legacy + 'templates/loop.ps1'
+$files = @('SKILL.md','agents/openai.yaml','planner.md','DESIGN.md','DESIGN_zh.md',
+           'templates/loop.md','templates/loop.sh','templates/loop.ps1')
 $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $SkillsDir 'swe-loop'))
 $marker = '.swe-loop-install.json'
 function Get-SkillHashes([string]$Root, [string[]]$Names) {
@@ -23,17 +22,15 @@ if ($exists) {
     $manifest = Join-Path $target $marker
     if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "Unmanaged destination: $target" }
     $original = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
-    $old = $files
-    if ($original.PSObject.Properties.Name -cnotcontains 'templates/loop.ps1') { $old = $legacy }
-    if (@($original.PSObject.Properties).Count -ne $old.Count) { throw 'Invalid installation manifest' }
-    $installed = Get-SkillHashes $target $old
-    $changed = $old.Count -ne $files.Count
-    foreach ($name in $old) {
+    if (@($original.PSObject.Properties).Count -ne $files.Count) { throw 'Invalid installation manifest' }
+    $installed = Get-SkillHashes $target $files
+    $changed = $false
+    foreach ($name in $files) {
         if ($installed[$name] -ne $original.$name) { throw "Local edit in $name. Preserve it before reinstalling." }
         if ($installed[$name] -ne $hashes[$name]) { $changed = $true }
     }
     $entries = @(Get-ChildItem -LiteralPath $target -Recurse -Force)
-    if (($entries.Count -ne ($old.Count + 3)) -or
+    if (($entries.Count -ne ($files.Count + 3)) -or
         ((Get-Item -LiteralPath $target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         ($entries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })) {
         throw "Unexpected files or links in $target. Preserve them before reinstalling."
@@ -64,11 +61,7 @@ try {
                 if ($name -ne $marker -and $installed[$name] -eq $hashes[$name]) { continue }
                 $src = Join-Path $stage $name
                 $dest = Join-Path $target $name
-                if ($name -eq $marker -or $installed.Contains($name)) {
-                    [IO.File]::Replace($src, $dest, "$src.bak")
-                } else {
-                    [IO.File]::Move($src, $dest)
-                }
+                [IO.File]::Replace($src, $dest, "$src.bak")
                 $applied = @($name) + $applied
             }
         } catch {
@@ -76,8 +69,7 @@ try {
             foreach ($name in $applied) {
                 $src = Join-Path $stage $name
                 $dest = Join-Path $target $name
-                if ([IO.File]::Exists("$src.bak")) { [IO.File]::Replace("$src.bak", $dest, $src) }
-                else { [IO.File]::Move($dest, $src) }
+                [IO.File]::Replace("$src.bak", $dest, $src)
             }
             $keepStage = $false
             throw

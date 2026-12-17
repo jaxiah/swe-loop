@@ -1,18 +1,45 @@
-# Usage: pwsh -NoProfile -File loop.ps1 N AGENT [--yolo] [MODEL [EFFORT]] [-- ARG ...]
+# Run with pwsh or Windows PowerShell (powershell.exe).
 # Use raw arguments so backend switches cannot bind to launcher parameters.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 function Show-Usage {
-    [Console]::Error.WriteLine('Usage: pwsh -NoProfile -File loop.ps1 N AGENT [--yolo] [MODEL [EFFORT]] [-- ARG ...]')
-    [Console]::Error.WriteLine('       pwsh -NoProfile -File loop.ps1 N AGENT --raw ARG ...')
+    [Console]::Error.WriteLine('Usage: pwsh|powershell.exe -NoProfile -File loop.ps1 N AGENT [--yolo] [MODEL [EFFORT]] [-- ARG ...]')
+    [Console]::Error.WriteLine('       pwsh|powershell.exe -NoProfile -File loop.ps1 N AGENT --raw ARG ...')
     exit 2
 }
+
+function Invoke-WindowsExecutable([string]$Executable, [string[]]$Arguments, [ref]$ExitCode, [string]$ShimInvocation) {
+    # Supply a Windows command line directly so legacy PowerShell cannot strip
+    # literal quotes, drop empty arguments, or split the multiline prompt.
+    $startInfo = New-Object Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $Executable
+    $startInfo.WorkingDirectory = (Get-Location).ProviderPath
+    $startInfo.Arguments = ($Arguments | ForEach-Object {
+        '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)\z', '$1$1') + '"'
+    }) -join ' '
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    if ($ShimInvocation) { $startInfo.EnvironmentVariables['SWE_LOOP_SHIM_INVOCATION'] = $ShimInvocation }
+    $process = [Diagnostics.Process]::Start($startInfo)
+    try {
+        while ($null -ne ($line = $process.StandardOutput.ReadLine())) { $line }
+        $process.WaitForExit()
+        $ExitCode.Value = $process.ExitCode
+    } finally {
+        $process.Dispose()
+    }
+}
+
 $budget = 0
 if ($args.Count -lt 2 -or $args[0] -notmatch '^[1-9][0-9]*$' -or
     ![int]::TryParse($args[0], [ref]$budget)) {
     Show-Usage
 }
 $task = $PSScriptRoot
+$onWindows = [IO.Path]::DirectorySeparatorChar -eq '\'
+$engineName = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe' }
+              elseif ($onWindows) { 'pwsh.exe' }
+              else { 'pwsh' }
 $agent = $args[1]
 $backendArgs = @($args | Select-Object -Skip 2)
 $notBefore = $env:SWE_LOOP_NOT_BEFORE
@@ -25,7 +52,7 @@ if (($notBefore -and $notBefore -cnotmatch '^[1-9][0-9]{0,9}\z') -or
 }
 
 # Inspect the name for dispatch and keep the original command for lookup.
-$name = ($agent -split '[/\\]')[-1] -replace '\.(exe|cmd|bat|ps1|com|sh|nu)$'
+$name = ($agent -split '[/\\]')[-1] -replace '\.(exe|cmd|bat|ps1|com|sh)$'
 $family = switch -Regex ($name) {
     '(^|-)codex$'   { 'codex' }
     '(^|-)claude$'  { 'claude' }
@@ -93,21 +120,50 @@ try {
         $command = Get-Command -Name $agent -CommandType Application,ExternalScript -ErrorAction Stop | Select-Object -First 1
         [Console]::Error.WriteLine("[swe-loop] invocation $i/$budget started_epoch=$now")
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        if ($command.CommandType -eq 'ExternalScript') {
-            # npm may expose a .ps1 shim. Keep it outside the launcher's process.
-            & pwsh -NoProfile -File $command.Source @backendArgs $promptText
-        } elseif ($IsWindows -and $shorthand -and $command.Source -match '\.(cmd|bat)$') {
+        $batchWrapper = $onWindows -and $command.Source -match '\.(cmd|bat)$'
+        if ($batchWrapper -and $shorthand) {
             # Windows batch wrappers cannot safely forward a multiline argument.
             $stdinArgs = @(switch ($family) {
                 codex { @($backendArgs) + @('-') }
                 claude { $backendArgs }
                 copilot { $backendArgs | Select-Object -SkipLast 1 }
             })
+            $OutputEncoding = [Text.UTF8Encoding]::new($false)
             $promptText | & $command.Source @stdinArgs
+            $code = $LASTEXITCODE
         } else {
-            & $command.Source @backendArgs $promptText
+            $executable = $command.Source
+            $argv = $backendArgs + @($promptText)
+            $shimInvocation = $null
+            if ($command.CommandType -eq 'ExternalScript') {
+                # Run a PowerShell shim in a fresh process of the current edition.
+                if ($PSVersionTable.PSEdition -eq 'Desktop') {
+                    # Windows PowerShell's -File parser treats a lone '-' as an invalid parameter.
+                    $shimInvocation = ConvertTo-Json -InputObject (@($executable) + $argv) -Compress
+                    $argv = @('-NoProfile', '-Command', @'
+$invocation = ConvertFrom-Json -InputObject $env:SWE_LOOP_SHIM_INVOCATION
+Remove-Item Env:SWE_LOOP_SHIM_INVOCATION
+$backend = $invocation[0]
+$forward = @($invocation | Select-Object -Skip 1)
+& $backend @forward
+if (!$?) {
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    exit 1
+}
+'@)
+                } else {
+                    $argv = @('-NoProfile', '-File', $executable) + $argv
+                }
+                $executable = Join-Path $PSHOME $engineName
+            }
+            if ($onWindows -and !$batchWrapper) {
+                $code = 0
+                Invoke-WindowsExecutable $executable $argv ([ref]$code) $shimInvocation
+            } else {
+                & $executable @argv
+                $code = $LASTEXITCODE
+            }
         }
-        $code = $LASTEXITCODE
         $seconds = [Math]::Floor($clock.Elapsed.TotalSeconds)
         [Console]::Error.WriteLine("[swe-loop] result invocation=$i/$budget exit=$code elapsed_s=$seconds")
         if ($code -ne 0) {

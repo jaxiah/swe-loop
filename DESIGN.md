@@ -106,7 +106,7 @@ The boundaries are intentional. The Planner is harness-aware and task/project-aw
 
 ## 4. Installation and workspace layout
 
-For Codex, run `bash install.sh`, `nu install.nu` or `pwsh -File install.ps1` in the source checkout to install the control plane as the user-level `$swe-loop` skill. It contains the Planner, full designs and execution templates. The Planner copies templates from the skill directory. Execution sessions need only the project and local task workspace. For updates use `--update` in Bash or Nu and `-Update` in PowerShell. Existing tasks retain their copies. The source layout below supports manual deployment.
+From the source checkout, run `bash install.sh`, `pwsh -File install.ps1` or `powershell.exe -File install.ps1` to install the control plane as the user-level `$swe-loop` skill for Codex. It contains the Planner, full designs and execution templates. The Planner copies templates from the skill directory. Execution sessions need only the project and local task workspace. For updates use `--update` in Bash and `-Update` in PowerShell. Existing tasks retain their copies. The source layout below supports manual deployment.
 
 The global harness directory is a library of instructions and templates for the Control Plane (a different installation path is fine):
 
@@ -114,17 +114,17 @@ The global harness directory is a library of instructions and templates for the 
 ~/.swe-loop/
 ├── SKILL.md
 ├── agents/openai.yaml
-├── install.sh / install.nu / install.ps1
+├── install.sh / install.ps1
 ├── README.md
 ├── DESIGN.md
 ├── DESIGN_zh.md
 ├── planner.md
 ├── templates/
 │   ├── loop.md
-│   └── loop.sh / loop.nu / loop.ps1
+│   └── loop.sh / loop.ps1
 └── tests/
-    ├── install.sh / install.nu / install.ps1
-    └── smoke.sh / smoke.nu / smoke.ps1
+    ├── install.sh / install.ps1
+    └── smoke.sh / smoke.ps1
 ```
 
 The Planner creates an executable workspace under the actual project checkout:
@@ -137,7 +137,7 @@ project/
     └── tasks/
         ├── task-a/
         │   ├── loop.md          # copied local protocol
-        │   ├── loop.nu          # or loop.sh or loop.ps1, copied launcher
+        │   ├── loop.sh          # or loop.ps1, copied launcher
         │   ├── instructions/    # human-authorized guidance
         │   │   └── 01-goal.md
         │   ├── questions/
@@ -283,7 +283,7 @@ for ((i=1; i<=n; i++)); do
 done
 ```
 
-The Bash, Nushell, and PowerShell 7 launchers validate arguments, locate the checkout, report invocations on stderr, and stop on a nonzero child exit. For Codex, Claude Code, and GitHub Copilot CLI, `N AGENT [MODEL [EFFORT]] [-- BACKEND_ARG ...]` maps those choices to native CLI arguments. For example, run `bash .swe-loop/tasks/task-a/loop.sh 10 codex gpt-6.2-sol high`. A hyphenated command prefix is allowed. The suffix selects the mapping, and the supplied command is the one invoked.
+The Bash and PowerShell launchers validate arguments, locate the checkout, report invocations on stderr, and stop on a nonzero child exit. For Codex, Claude Code, and GitHub Copilot CLI, `N AGENT [MODEL [EFFORT]] [-- BACKEND_ARG ...]` maps those choices to native CLI arguments. For example, run `bash .swe-loop/tasks/task-a/loop.sh 10 codex gpt-6.2-sol high`. A hyphenated command prefix is allowed. The suffix selects the mapping, and the supplied command is the one invoked.
 
 Omit model and effort to use the backend's defaults. Use `-` for the model to specify only the effort. Shorthand sends the prompt through stdin when launching a Windows `.cmd` or `.bat` wrapper. Existing full commands and custom executables can supply native arguments directly. For a recognized backend, `--raw` explicitly selects that form. Native arguments keep the final prompt argument convention. The backend's normal configuration and permissions apply in either form.
 
@@ -348,7 +348,7 @@ Workspace state isolation is distinct from code isolation. Do not run concurrent
 |---|---|---|
 | Finite iteration budget | Shell `for` loop | Counts invocations only |
 | Early stop | Shell tests `STOP.md` at boundaries | Not an immediate interrupt |
-| Process failure | Bash fail-fast / Nu and pwsh exit checks | No semantic failure detection |
+| Process failure | Child exit checks in Bash and PowerShell | No semantic failure detection |
 | Fresh invocation | New external CLI process per iteration | Backend flags/config can change semantics |
 | State recovery | Task-local files and prompt | No schema/required-field validator |
 | Human authority | Planner/agent protocol and actual CLI permissions | No hard approval gate or ACL |
@@ -393,6 +393,6 @@ Change one relevant mechanism at a time when possible, measure before/after, and
 
 ## 12. Implementation status and provenance
 
-The package implements a task-local `loop.md`, Bash, Nushell and PowerShell 7 launchers, a Planner protocol and documentation. It is an independent implementation inspired by Chen Lequn's disclosed mechanism, not a reproduction of his unpublished implementation. The launcher applies a finite batch budget, the stop/fail convention and any configured launch window. The human/Planner creates workspaces rather than a task-management application. See `README.md` for invocation and smoke-test status. Validate the real CLI, permission behavior, Nushell/Windows environment and task quality locally before allocating substantial budgets.
+The package implements a task-local `loop.md`, launchers for Bash, PowerShell 7 and Windows PowerShell 5.1, a Planner protocol and documentation. It is an independent implementation inspired by Chen Lequn's disclosed mechanism, not a reproduction of his unpublished implementation. The launcher applies a finite batch budget, the stop/fail convention and any configured launch window. The human/Planner creates workspaces rather than a task-management application. See `README.md` for invocation and smoke-test status. Validate the real CLI, permission behavior, shell environment and task quality locally before allocating substantial budgets.
 
-CLI reference links for local compatibility checks: [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference), [Codex CLI reference](https://developers.openai.com/codex/cli/reference), [Nushell external commands](https://www.nushell.sh/book/running_externals.html), [Nushell custom commands](https://www.nushell.sh/book/custom_commands), [Nushell path self](https://www.nushell.sh/commands/docs/path_self.html). CLI options may change. Choose a real backend that supports the noninteractive fresh-session contract. The shell protocol has no dependency on these websites at runtime.
+CLI reference links for local compatibility checks: [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference), [Codex CLI reference](https://developers.openai.com/codex/cli/reference). CLI options may change. Choose a real backend that supports the noninteractive fresh-session contract. The shell protocol has no dependency on these websites at runtime.

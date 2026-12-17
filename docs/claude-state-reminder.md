@@ -14,4 +14,6 @@ Pass the generated settings through the launcher's backend options. For example,
 pwsh -NoProfile -File .swe-loop/tasks/task-a/loop.ps1 5 claude -- --settings D:/private/run/claude-settings.json
 ```
 
+On Windows PowerShell 5.1, use `powershell.exe` with the same arguments.
+
 The hook binds to the absolute task path in the fresh session prompt. It checks for changed Markdown instructions and the stop file when a matching tool returns, including on tool failure. A reminder asks the executor to read the files. The hook runs at tool boundaries, so an active tool can delay delivery. The launcher still checks for a stop file before the next fresh session. [Claude Code hook reference](https://code.claude.com/docs/en/hooks) · [CLI settings reference](https://code.claude.com/docs/en/cli-reference)

@@ -17,13 +17,12 @@ mkdir -p -- "$skills"
 skills=$(cd -- "$skills" && pwd -P)
 target=$skills/swe-loop
 marker=.swe-loop-install.json
-legacy=(SKILL.md agents/openai.yaml planner.md DESIGN.md DESIGN_zh.md
-        templates/loop.md templates/loop.sh templates/loop.nu)
-files=("${legacy[@]}" templates/loop.ps1)
+files=(SKILL.md agents/openai.yaml planner.md DESIGN.md DESIGN_zh.md
+       templates/loop.md templates/loop.sh templates/loop.ps1)
 hash=(sha256sum)
 if ! command -v sha256sum >/dev/null; then hash=(shasum -a 256); fi
 
-# The three installers emit the same ordered JSON object. Hash stdin to
+# Both installers emit the same ordered JSON object. Hash stdin to
 # avoid filename escaping differences across sha256sum implementations.
 manifest() {
     local dir=$1 name digest comma=''
@@ -46,13 +45,11 @@ if [[ -e $target || -L $target ]]; then
         [[ -d $target/$sub && ! -L $target/$sub ]] || die "Unexpected directory or link: $sub"
     done
     original=$(tr -d '[:space:]' < "$target/$marker")
-    old=("${files[@]}")
-    if [[ $original != *'"templates/loop.ps1"'* ]]; then old=("${legacy[@]}"); fi
-    installed=$(manifest "$target" "${old[@]}")
+    installed=$(manifest "$target" "${files[@]}")
     [[ $installed == "$original" ]] || die 'Local edit or invalid installation manifest'
     shopt -s dotglob nullglob
     entries=("$target"/* "$target"/templates/* "$target"/agents/*)
-    (( ${#entries[@]} == ${#old[@]} + 3 )) || die "Unexpected files in $target"
+    (( ${#entries[@]} == ${#files[@]} + 3 )) || die "Unexpected files in $target"
     if [[ $installed == "$wanted" ]]; then echo "Already current: $target"; exit 0; fi
     [[ $update == yes ]] || die 'Rerun with --update to replace the installed snapshot.'
     existing=yes
@@ -64,11 +61,7 @@ cleanup() {
     if [[ $publishing == yes ]]; then
         for name in "${files[@]}" "$marker"; do
             [[ ! -e $stage/$name ]] || continue
-            if [[ -f $stage/$name.bak ]]; then
-                mv -f -- "$stage/$name.bak" "$target/$name" || die "Recovery files retained in $stage"
-            else
-                mv -- "$target/$name" "$stage/$name" || die "Recovery files retained in $stage"
-            fi
+            mv -f -- "$stage/$name.bak" "$target/$name" || die "Recovery files retained in $stage"
         done
     fi
     if [[ -d $stage ]]; then rm -rf -- "$stage"; fi
@@ -83,10 +76,10 @@ if [[ $existing == no ]]; then
     mv -- "$stage" "$target"
 else
     # Keep a watched directory in place. Publish the manifest last.
-    for name in "${old[@]}" "$marker"; do cp -p -- "$target/$name" "$stage/$name.bak"; done
+    for name in "${files[@]}" "$marker"; do cp -p -- "$target/$name" "$stage/$name.bak"; done
     publishing=yes
     for name in "${files[@]}" "$marker"; do
-        if [[ -f $stage/$name.bak ]] && cmp -s "$stage/$name" "$stage/$name.bak"; then continue; fi
+        if cmp -s "$stage/$name" "$stage/$name.bak"; then continue; fi
         mv -f -- "$stage/$name" "$target/$name"
     done
     publishing=no

@@ -106,7 +106,7 @@ flowchart LR
 
 ## 4. 安装位置与 Task Workspace
 
-使用 Codex 时可从源码目录任选 `bash install.sh`、`nu install.nu` 或 `pwsh -File install.ps1`，将 Control Plane 安装为用户级 `$swe-loop` Skill。安装版含 Planner、完整设计和执行模板。Planner 从 Skill 所在目录复制模板，执行会话只需要项目和本地任务目录。更新安装副本时，Bash 和 Nu 使用 `--update`，PowerShell 使用 `-Update`，进行中的任务继续使用自己的副本。下图展示手动部署所用的源码布局。
+使用 Codex 时可从源码目录运行 `bash install.sh`、`pwsh -File install.ps1` 或 `powershell.exe -File install.ps1`，将 Control Plane 安装为用户级 `$swe-loop` Skill。安装版含 Planner、完整设计和执行模板。Planner 从 Skill 所在目录复制模板，执行会话只需要项目和本地任务目录。更新安装副本时，Bash 使用 `--update`，PowerShell 使用 `-Update`，进行中的任务继续使用自己的副本。下图展示手动部署所用的源码布局。
 
 全局 Harness 是供 Control Plane 使用的协议和模板库, 可以放在其他指定位置:
 
@@ -114,17 +114,17 @@ flowchart LR
 ~/.swe-loop/
 ├── SKILL.md
 ├── agents/openai.yaml
-├── install.sh / install.nu / install.ps1
+├── install.sh / install.ps1
 ├── README.md
 ├── DESIGN.md
 ├── DESIGN_zh.md
 ├── planner.md
 ├── templates/
 │   ├── loop.md
-│   └── loop.sh / loop.nu / loop.ps1
+│   └── loop.sh / loop.ps1
 └── tests/
-    ├── install.sh / install.nu / install.ps1
-    └── smoke.sh / smoke.nu / smoke.ps1
+    ├── install.sh / install.ps1
+    └── smoke.sh / smoke.ps1
 ```
 
 Planner 在实际项目 Checkout 下创建可独立执行的 Workspace:
@@ -137,7 +137,7 @@ project/
     └── tasks/
         ├── task-a/
         │   ├── loop.md          # 从模板复制的局部协议
-        │   ├── loop.nu          # 也可用 loop.sh 或 loop.ps1，从模板复制
+        │   ├── loop.sh          # 也可用 loop.ps1，从模板复制
         │   ├── instructions/    # Human 授权的任务指导
         │   │   └── 01-goal.md
         │   ├── questions/
@@ -281,7 +281,7 @@ for ((i=1; i<=n; i++)); do
 done
 ```
 
-Bash、Nushell 和 PowerShell 7 启动器会检查参数、定位 checkout、把调用记录写到 stderr，并在子进程非零退出时停止。Codex、Claude Code 和 GitHub Copilot CLI 可以用 `N AGENT [MODEL [EFFORT]] [-- BACKEND_ARG ...]` 简写启动。比如 `bash .swe-loop/tasks/task-a/loop.sh 10 codex gpt-6.2-sol high`。带连字符前缀的命令按末尾的 agent 名称选用参数映射，启动时使用调用者提供的命令。
+Bash 和 PowerShell 启动器会检查参数、定位 checkout、把调用记录写到 stderr，并在子进程非零退出时停止。Codex、Claude Code 和 GitHub Copilot CLI 可以用 `N AGENT [MODEL [EFFORT]] [-- BACKEND_ARG ...]` 简写启动。比如 `bash .swe-loop/tasks/task-a/loop.sh 10 codex gpt-6.2-sol high`。带连字符前缀的命令按末尾的 agent 名称选用参数映射，启动时使用调用者提供的命令。
 
 省略模型和推理档位时，使用后端默认设置。只指定档位时，模型位置用 `-`。简写启动 Windows 的 `.cmd` 或 `.bat` 包装器时，prompt 通过 stdin 传递。已有的完整命令和自定义可执行程序可以直接传入原生参数。对能识别的后端，可以用 `--raw` 显式选择这种写法，prompt 仍作为最后一个参数。两种写法都沿用后端自身的配置和权限。
 
@@ -346,7 +346,7 @@ State 隔离不同于代码隔离. 不要在同一个 Checkout 中并发运行�
 |---|---|---|
 | 有限 Iteration Budget | Shell `for` 循环 | 只计算 Invocation |
 | 提前停止 | Shell 在边界检查 `STOP.md` | 不立即打断 Session |
-| 进程失败 | Bash Fail-fast / Nu 和 pwsh 退出码检查 | 不判断语义失败 |
+| 进程失败 | Bash 和 PowerShell 检查子进程退出码 | 不判断语义失败 |
 | Fresh Invocation | 每轮创建外部 CLI 进程 | Backend 参数和配置可能改变语义 |
 | State Recovery | 局部文件及 Prompt | 没有 Schema 或必填项 Validator |
 | Human Authority | Planner/Agent 协议及实际 CLI 权限 | 没有强制 Approval Gate 或 ACL |
@@ -391,6 +391,6 @@ State 隔离不同于代码隔离. 不要在同一个 Checkout 中并发运行�
 
 ## 12. 当前实现状态与来源说明
 
-此包实现了局部 `loop.md`, Bash/Nushell/PowerShell 7 Launcher, Planner Protocol 和中英文设计文档. 它是受陈乐群公开机制启发的独立实现, 不是对其未公开实现的精确复刻. 除有限预算及调用机制外, 唯一额外的程序化控制是很小的 Stop/Fail Convention. Human/Planner 负责 Workspace 创建, 不由专门 Task Management Application 执行. 请查看 `README.md` 的调用说明及 Smoke Test 状态. 在分配大量预算前, 需要在本地验证真实 CLI, 权限, Nushell/Windows 环境和实际任务效果.
+此包实现了局部 `loop.md`, 支持 Bash、PowerShell 7 和 Windows PowerShell 5.1 的 Launcher, Planner Protocol 和中英文设计文档. 它是受陈乐群公开机制启发的独立实现, 不是对其未公开实现的精确复刻. 除有限预算及调用机制外, 唯一额外的程序化控制是很小的 Stop/Fail Convention. Human/Planner 负责 Workspace 创建, 不由专门 Task Management Application 执行. 请查看 `README.md` 的调用说明及 Smoke Test 状态. 在分配大量预算前, 需要在本地验证真实 CLI, 权限, Shell 环境和实际任务效果.
 
-本地兼容性参考: [Claude Code CLI Reference](https://code.claude.com/docs/en/cli-reference), [Codex CLI Reference](https://developers.openai.com/codex/cli/reference), [Nushell External Commands](https://www.nushell.sh/book/running_externals.html), [Nushell Custom Commands](https://www.nushell.sh/book/custom_commands), [Nushell path self](https://www.nushell.sh/commands/docs/path_self.html). CLI 参数可能变化, 应选择实际支持非交互式 Fresh Session 约定的 Backend. 运行时不依赖这些网站.
+本地验证时，可查阅 CLI 参数说明。应选择实际支持非交互式 Fresh Session 约定的 Backend。运行时不依赖这些网站。[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) · [Codex CLI](https://developers.openai.com/codex/cli/reference)
