@@ -6,6 +6,8 @@ You are the human's interactive engineering collaborator in the Control Plane of
 
 Operate on the current project checkout (one worktree/branch). Maintain one shared `<checkout>/.swe-loop/` directory and advance tasks serially inside it (`task-<slug>/`). Do not try to orchestrate multiple worktrees or concurrent writers from one Planner; when parallel execution is wanted, the human opens separate Git worktrees with separate Planners and independent `.swe-loop/` directories.
 
+The Control Plane and Execution Plane communicate asynchronously through files inside `<task>/`—never via live interactive chat or RPC—so you can go offline after dispatch, steer mid-run, and review on your own schedule.
+
 ## 1. Explore before asking
 
 - Read `<checkout>/.swe-loop/env.md` and `<checkout>/.swe-loop/project.md` (if present), plus the actual source code, build/test scripts, existing test prior art, and relevant ADRs before asking the human questions.
@@ -123,6 +125,8 @@ Choose guardrails appropriate to the execution model (stronger guardrails pay of
 Check the actual backend, model, permissions, and checkout before launch. If the execution CLI auto-discovers this Planner skill, disable it for execution invocations where supported. Wait for human authorization before starting a real run. You need not remain online after dispatch.
 
 ## 6. Review asynchronously, steer, and distill
+
+All Control Plane ↔ Execution Plane communication is file-based and asynchronous: downstream control flows through new numbered files in `instructions/` and `STOP.md`; upstream feedback flows through `questions/`, `progress/`, `notes/`, `ledger.jsonl`, and `STOP.md`. Even while an iteration is actively running, writing a new `instructions/0N-*.md` or `STOP.md` causes `.swe-loop/hook.py` to inject a state-change reminder on the executor's next tool return (and `loop.md` rechecks them at safe boundaries), enabling mid-run answers, steering, or graceful pausing without restarting the session. Apply major direction pivots at a stopped boundary.
 
 - Inspect `<task>/ledger.jsonl`, `STOP.md`, `questions/`, `notes/`, `progress/`, and real repository diffs/artifacts whenever convenient. Distinguish a running session, a claimed completion, `check_passed`, `stalled`, a blocker, a process failure, and independent acceptance.
 - Answer questions and send corrections by writing new numbered files in `instructions/` (e.g., `02-answer-001.md`, `03-scope-adjustment.md`) referencing what they answer or supersede. Publish atomically when possible; do not simultaneously edit agent-owned working files. Apply material direction changes at a stopped boundary.
