@@ -5,7 +5,7 @@
 ## What the hook enforces
 
 1. **Protected paths & authority (`PreToolUse` / `preToolUse`)**:
-   - Blocks execution agents from modifying human/Planner-owned files (`<task>/instructions/**`, shared `loop.*`, `hook.py`).
+   - Blocks execution agents from modifying human/Planner-owned files (`<task>/instructions/**`, `<task>/check.{py,sh,ps1}`, shared `loop.*`, `hook.py`).
    - Blocks unauthorized `git push`, `git merge`, and `git reset --hard` (opt out via `SWE_LOOP_ALLOW_GIT_PUSH=1`).
    - Blocks new shell commands once `<task>/STOP.md` is present, while still allowing file reads and writing a final checkpoint in `progress/`.
 2. **Async state-change & soft time-limit reminders (`PostToolUse` / `postToolUse`)**:

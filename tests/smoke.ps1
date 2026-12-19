@@ -187,6 +187,19 @@ if ($mode -in 'failure','stop_and_fail') { exit 7 }
             throw "Unexpected Check status header: $($seen -join ' | ')"
         }
         Remove-Item -LiteralPath $stop
+
+        # Agent-written STOP.md still triggers SWE_LOOP_CHECK_CMD and records verdict in ledger.jsonl
+        $env:SWE_LOOP_CHECK_CMD = 'Write-Output "SWE_LOOP_METRIC=3/6"; exit 1'
+        $env:SWE_LOOP_MAX_STALL = $null
+        Test-Invocation stop 4 0 17
+        $lastLedger = (Get-Content -LiteralPath $ledger | Select-Object -Last 1) | ConvertFrom-Json
+        if (!$lastLedger.stop_file -or $lastLedger.check_exit -ne 1 -or $lastLedger.check_metric -cne '3/6') {
+            throw "Expected check verdict recorded alongside agent STOP.md: $lastLedger"
+        }
+        if ((Get-Content -LiteralPath $stop -Raw).Trim() -cne 'pause') {
+            throw 'Agent STOP.md should not be overwritten by check'
+        }
+        Remove-Item -LiteralPath $stop
     } finally {
         $env:SWE_LOOP_CHECK_CMD = $savedCheck
         $env:SWE_LOOP_MAX_STALL = $savedStall
@@ -237,7 +250,7 @@ ConvertTo-Json -InputObject (@($args) + $forward + @($encodedPrompt)) -Compress
     }
 
     Remove-Item -LiteralPath "$shared/loop.md"
-    Test-Invocation missing 1 1 16
+    Test-Invocation missing 1 1 17
 } finally {
     if ((Split-Path -Parent $base) -eq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
         (Split-Path -Leaf $base) -match '^swe-smoke-[0-9a-f]{32}$') {

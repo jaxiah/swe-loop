@@ -190,6 +190,15 @@ check_launcher() {
     [[ $(sed -n '3p' "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 metric=13/15 stall=1/2' ]]
     rm "$TASK/STOP.md"
     echo "PASS $name: stall breaker and Check status prompt injection"
+    # Agent-written STOP.md still runs SWE_LOOP_CHECK_CMD and records verdict in ledger.jsonl
+    MODE=stop SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=3/6"; exit 1' \
+        "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
+    check_report 1 4 stop_file 0
+    tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_exit": 1'
+    tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_metric": "3/6"'
+    grep -Fxq 'Human decision needed' "$TASK/STOP.md"
+    rm "$TASK/STOP.md"
+    echo "PASS $name: check verdict still recorded when agent writes STOP.md"
     check_adapters "${launcher[@]}"
     echo "PASS $name: agent shorthand, prefixed commands, native args, copilot --yolo guard, and auto Claude hook wiring"
 }

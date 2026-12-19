@@ -29,7 +29,7 @@ GIT_DANGEROUS_RE = re.compile(
 )
 SHELL_PROTECTED_WRITE_RE = re.compile(
     r"(?:>>?\s*|\b(?:rm|del|erase|mv|move|tee|truncate|sed\s+-i|perl\s+-i|remove-item|set-content|add-content|out-file|move-item)\b[^;&|\n]*)"
-    r"[^\s;&|\n]*(?:instructions[/\\]|loop\.(?:md|py|sh|ps1)\b|hook\.py\b)",
+    r"[^\s;&|\n]*(?:instructions[/\\]|loop\.(?:md|py|sh|ps1)\b|hook\.py\b|check\.(?:py|sh|ps1)\b)",
     re.IGNORECASE,
 )
 
@@ -223,6 +223,8 @@ def is_protected_path(target: Path, task: Path, shared: Path) -> bool:
         for name in ("loop.md", "loop.py", "loop.sh", "loop.ps1", "hook.py")
     }
     protected_files.add((task / "loop.md").resolve())
+    for check_name in ("check.py", "check.sh", "check.ps1"):
+        protected_files.add((task / check_name).resolve())
     return resolved in protected_files
 
 
@@ -254,7 +256,7 @@ def check_pre_tool(
             if is_protected_path(target, task, shared):
                 return (
                     f"Blocked by swe-loop hook: '{target.name}' is human/Planner-owned "
-                    f"(instructions/ or shared loop/hook files cannot be modified by execution agents)."
+                    f"(instructions/, task check.*, or shared loop/hook files cannot be modified by execution agents)."
                 )
         return None
 
@@ -279,7 +281,7 @@ def check_pre_tool(
         if SHELL_PROTECTED_WRITE_RE.search(command):
             return (
                 "Blocked by swe-loop hook: shell command appears to modify protected "
-                "human/Planner-owned files (instructions/ or shared loop/hook files)."
+                "human/Planner-owned files (instructions/, task check.*, or shared loop/hook files)."
             )
     return None
 

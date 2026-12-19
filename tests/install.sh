@@ -33,6 +33,18 @@ rm "$target/.local"
 install_skill --update
 cmp "$target/templates/loop.md" "$src/templates/loop.md"
 cmp "$tmp/task.md" "$root/templates/loop.md"
+# Cross-version upgrade: manifest with an obsolete file and missing new file
+mkdir -p "$target/legacy"
+printf 'obsolete' > "$target/legacy/old.md"
+rm -f "$target/docs/hooks.md"
+rmdir "$target/docs"
+hash_cmd=(sha256sum)
+if ! command -v sha256sum >/dev/null; then hash_cmd=(shasum -a 256); fi
+old_h=$("${hash_cmd[@]}" < "$target/legacy/old.md" | cut -c1-64 | tr 'a-f' 'A-F')
+sed -E "s|\"docs/hooks.md\":\"[0-9A-Fa-f]{64}\"|\"legacy/old.md\":\"$old_h\"|" "$target/.swe-loop-install.json" > "$target/.swe-loop-install.json.new"
+mv -f "$target/.swe-loop-install.json.new" "$target/.swe-loop-install.json"
+install_skill --update
+[[ ! -e $target/legacy && -f $target/docs/hooks.md ]]
 echo 'local edit' >> "$target/planner.md"
 refuses 'Local edit' --update
-echo 'PASS Bash installer, updates, edit protection and independent snapshot'
+echo 'PASS Bash installer, updates, cross-version migration, edit protection and independent snapshot'

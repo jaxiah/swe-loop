@@ -53,9 +53,26 @@ try {
     & "$source/install.ps1" -SkillsDir $skills -Update
     if ((Get-FileHash "$target/templates/loop.md").Hash -ne (Get-FileHash "$source/templates/loop.md").Hash) { throw 'Update failed' }
     if ((Get-FileHash "$tmp/task.md").Hash -ne (Get-FileHash "$root/templates/loop.md").Hash) { throw 'Task changed' }
+
+    # Cross-version upgrade: manifest with a removed legacy file and missing new file
+    [IO.Directory]::CreateDirectory("$target/legacy") | Out-Null
+    [IO.File]::WriteAllText("$target/legacy/old.md", 'obsolete')
+    $oldHash = (Get-FileHash "$target/legacy/old.md" -Algorithm SHA256).Hash
+    Remove-Item -LiteralPath "$target/docs/hooks.md"
+    Remove-Item -LiteralPath "$target/docs"
+    $migManifest = [ordered]@{}
+    $curManifest = Get-Content -LiteralPath "$target/.swe-loop-install.json" -Raw | ConvertFrom-Json
+    foreach ($p in $curManifest.PSObject.Properties) {
+        if ($p.Name -ne 'docs/hooks.md') { $migManifest[$p.Name] = $p.Value }
+    }
+    $migManifest['legacy/old.md'] = $oldHash
+    [IO.File]::WriteAllText("$target/.swe-loop-install.json", ($migManifest | ConvertTo-Json))
+    & "$source/install.ps1" -SkillsDir $skills -Update
+    if ((Test-Path "$target/legacy") -or !(Test-Path "$target/docs/hooks.md")) { throw 'Cross-version manifest migration failed' }
+
     Add-Content -LiteralPath "$target/planner.md" -Value 'local edit'
     Assert-InstallRefused 'Local edit'
-    Write-Output 'PASS installer, update, local preservation and snapshot independence'
+    Write-Output 'PASS installer, update, cross-version migration, local preservation and snapshot independence'
 } finally {
     if ((Split-Path -Parent $tmp) -eq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
         (Split-Path -Leaf $tmp) -match '^swe install [0-9a-f]{32}$') {

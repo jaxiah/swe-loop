@@ -442,13 +442,15 @@ def main() -> int:
                 eprint(f"[swe-loop] batch used={i}/{budget} reason=backend_error")
                 return code
 
-            if not stop_present and check_cmd:
+            if check_cmd:
                 check_exit, metric = run_check(check_cmd, checkout, child_env)
                 eprint(f"[swe-loop] check invocation={i}/{budget} exit={check_exit} metric={metric}")
-                if check_exit == 0:
+                entry["check_exit"] = check_exit
+                entry["check_metric"] = metric
+                if stop_present:
+                    write_ledger(ledger_path, entry)
+                elif check_exit == 0:
                     stall_count = 0
-                    entry["check_exit"] = 0
-                    entry["check_metric"] = metric
                     entry["stall"] = 0
                     if stop_on_check_pass:
                         stop_file.write_text(
@@ -472,8 +474,6 @@ def main() -> int:
                     prev_check_exit = check_exit
                     prev_metric = metric
                     has_prev_check = True
-                    entry["check_exit"] = check_exit
-                    entry["check_metric"] = metric
                     entry["stall"] = stall_count
                     if max_stall and stall_count >= max_stall:
                         stop_file.write_text(

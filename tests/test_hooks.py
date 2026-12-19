@@ -134,6 +134,20 @@ class UnifiedHookTests(unittest.TestCase):
         })
         self.assertEqual(code, 2)
 
+        # 2b. Task check.{py,sh,ps1} is directly protected against Edit and Bash writes
+        (self.task / "check.py").write_text("print('ok')\n", encoding="utf-8")
+        check_edit = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(self.task / "check.py")},
+        }
+        self.assertEqual(hook.handle("claude", check_edit)[1]["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(hook.handle("codex", {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "rm -f .swe-loop/task-01-demo/check.py"},
+        })[0], 2)
+
         # 3. git push blocked by default, allowed with SWE_LOOP_ALLOW_GIT_PUSH=1
         push_payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git push origin main"}}
         self.assertEqual(hook.handle("codex", push_payload)[0], 2)

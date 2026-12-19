@@ -118,7 +118,7 @@ Choose guardrails appropriate to the execution model (stronger guardrails pay of
 - **`SWE_LOOP_MAX_STALL`**: Positive integer (e.g., `2` or `3`); auto-stops with `STOP.md` when consecutive failing checks make no change in `(exit, metric)`.
 - **`SWE_LOOP_ITER_TIMEOUT_S`**: Per-invocation hard wall-clock limit (kills the child process tree and exits `124` on timeout).
 - **`SWE_LOOP_NOT_BEFORE` / `SWE_LOOP_DEADLINE`**: Launch-window Unix timestamps when runs are time-boxed.
-- **Project-local lifecycle hooks (`.swe-loop/hook.py`)**: Protects `instructions/` and shared `loop.*`/`hook.py`, blocks unauthorized `git push`/`merge`/`reset --hard` and shell commands after `STOP.md`, surfaces changed `instructions/`/`STOP.md` and optional `SWE_LOOP_ITER_SOFT_LIMIT_S` wrap-up reminders on tool returns, and (on Claude/Codex) nudges once on `Stop` if code changed without updating `progress/`. Auto-wired for Claude Code; initialized per project for Codex and Copilot.
+- **Project-local lifecycle hooks (`.swe-loop/hook.py`)**: Protects `instructions/`, `<task>/check.{py,sh,ps1}`, and shared `loop.*`/`hook.py`, blocks unauthorized `git push`/`merge`/`reset --hard` and shell commands after `STOP.md`, surfaces changed `instructions/`/`STOP.md` and optional `SWE_LOOP_ITER_SOFT_LIMIT_S` wrap-up reminders on tool returns, and (on Claude/Codex) nudges once on `Stop` if code changed without updating `progress/`. Auto-wired for Claude Code; initialized per project for Codex and Copilot.
 
 Check the actual backend, model, permissions, and checkout before launch. If the execution CLI auto-discovers this Planner skill, disable it for execution invocations where supported. Wait for human authorization before starting a real run. You need not remain online after dispatch.
 
