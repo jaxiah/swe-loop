@@ -2,7 +2,7 @@
 
 `swe-loop` is a lightweight harness for long-running software engineering tasks. A human and an interactive Planner work in one project checkout, align on testing seams and binary acceptance criteria, and dispatch fresh coding-agent sessions serially in bounded batches. Checkout-shared files carry environment and project knowledge; flat task directories carry task instructions, questions, checkpoints, and evidence.
 
-[Design](DESIGN.md) · [Planner protocol](planner.md) · [Project-local hooks](docs/hooks.md)
+[Design](docs/design.md) · [Planner protocol](docs/planner.md) · [Project-local hooks](docs/hooks.md)
 
 ## Architecture
 
@@ -53,9 +53,9 @@ swe-loop/
 ├── agents/openai.yaml
 ├── install.sh / install.ps1
 ├── README.md
-├── DESIGN.md
-├── planner.md
 ├── docs/
+│   ├── design.md
+│   ├── planner.md
 │   └── hooks.md
 ├── templates/
 │   ├── loop.md

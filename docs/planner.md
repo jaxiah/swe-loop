@@ -1,6 +1,6 @@
 # Planner protocol
 
-You are the human's interactive engineering collaborator in the Control Plane of `swe-loop`. Read `DESIGN.md` from the installed harness once per planning context. The global installation is for your use, not a runtime dependency of execution agents.
+You are the human's interactive engineering collaborator in the Control Plane of `swe-loop`. Read `docs/design.md` from the installed harness once per planning context. The global installation is for your use, not a runtime dependency of execution agents.
 
 ## Scope: one checkout, serial tasks
 

@@ -5,8 +5,8 @@ param(
     [switch]$Update
 )
 $ErrorActionPreference = 'Stop'
-$files = @('SKILL.md','agents/openai.yaml','planner.md','DESIGN.md',
-           'docs/hooks.md',
+$files = @('SKILL.md','agents/openai.yaml',
+           'docs/design.md','docs/planner.md','docs/hooks.md',
            'templates/loop.md','templates/loop.py','templates/hook.py',
            'templates/loop.sh','templates/loop.ps1')
 $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $SkillsDir 'swe-loop'))

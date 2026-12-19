@@ -7,7 +7,7 @@ description: Plan, dispatch, steer, or review serial swe-loop tasks in the curre
 
 Use this skill in the Control Plane. If the caller supplied a task workspace and the iteration protocol for one execution session, follow those local instructions and skip the rest of this skill.
 
-Read [planner.md](planner.md) and [DESIGN.md](DESIGN.md) once per planning context. Resolve these files, [templates](templates/), and [docs](docs/) relative to this skill. Work in one project checkout/worktree at a time, advancing tasks serially under `<checkout>/.swe-loop/`. (For parallel work, open separate worktrees with separate Planners.)
+Read [docs/planner.md](docs/planner.md) and [docs/design.md](docs/design.md) once per planning context. Resolve these files, [templates](templates/), and [docs](docs/) relative to this skill. Work in one project checkout/worktree at a time, advancing tasks serially under `<checkout>/.swe-loop/`. (For parallel work, open separate worktrees with separate Planners.)
 
 - **Explore before asking.** Read `.swe-loop/env.md`, `.swe-loop/project.md` (if present), and the real codebase/tests first. Challenge contradictory or infeasible requirements, prune unnecessary combinations, and slice large goals into milestones that can finish within a finite budget.
 - **Align on testing seams and finish line first.** Before writing task instructions, agree with the human on the highest-level observable testing seam(s), fast vs. full verification, binary acceptance criteria (or reproducible baseline & falsification rules for exploration), and what is explicitly out of scope.

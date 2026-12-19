@@ -17,8 +17,8 @@ mkdir -p -- "$skills"
 skills=$(cd -- "$skills" && pwd -P)
 target=$skills/swe-loop
 marker=.swe-loop-install.json
-files=(SKILL.md agents/openai.yaml planner.md DESIGN.md
-       docs/hooks.md
+files=(SKILL.md agents/openai.yaml
+       docs/design.md docs/planner.md docs/hooks.md
        templates/loop.md templates/loop.py templates/hook.py
        templates/loop.sh templates/loop.ps1)
 hash=(sha256sum)

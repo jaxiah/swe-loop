@@ -1,6 +1,6 @@
 # swe-loop: design
 
-[Planner protocol](planner.md) · [Project-local hooks](docs/hooks.md)
+[Planner protocol](planner.md) · [Project-local hooks](hooks.md)
 
 ## 1. Purpose and design stance
 
@@ -78,9 +78,9 @@ From the source checkout, run `bash install.sh`, `pwsh -File install.ps1` or `po
 ├── agents/openai.yaml
 ├── install.sh / install.ps1
 ├── README.md
-├── DESIGN.md
-├── planner.md
 ├── docs/
+│   ├── design.md
+│   ├── planner.md
 │   └── hooks.md
 ├── templates/
 │   ├── loop.md
@@ -257,7 +257,7 @@ Optional deterministic guardrails (configured via environment variables; unset p
 - `SWE_LOOP_CHECK_CMD`: runs from `<checkout>` after each `exit 0` invocation (including after agent-written `STOP.md`, without overwriting `STOP.md`), captures `SWE_LOOP_METRIC=...` (or the last non-empty line) into `ledger.jsonl`, injects `Check status:` into the next prompt, and auto-stops with `STOP.md` (`reason=check_passed`) when the check exits `0` unless `SWE_LOOP_STOP_ON_CHECK_PASS=0`. Bounded by `SWE_LOOP_CHECK_TIMEOUT_S` (default `300` seconds; kills the check process tree and records `exit=124` on hang).
 - `SWE_LOOP_MAX_STALL`: auto-stops with `STOP.md` (`reason=stalled`) when consecutive failing checks repeat the identical `(exit, metric)` without progress.
 - `SWE_LOOP_ITER_TIMEOUT_S`: enforces a hard per-invocation wall-clock timeout, kills the child process tree, and exits `124` (`reason=iter_timeout`). Pair with `SWE_LOOP_ITER_SOFT_LIMIT_S` in `hook.py` for graceful wrap-up reminders.
-- `SWE_LOOP_NOT_BEFORE` / `SWE_LOOP_DEADLINE`: guard launch eligibility per invocation. See [README.md](README.md) for full details.
+- `SWE_LOOP_NOT_BEFORE` / `SWE_LOOP_DEADLINE`: guard launch eligibility per invocation. See [README.md](../README.md) for full details.
 
 ## 8. Feedback, blockers and stopping
 
@@ -347,6 +347,6 @@ Change one relevant mechanism at a time when possible, measure before/after, and
 
 ## 12. Implementation status
 
-The package provides the shared execution protocol (`loop.md`), Python 3.10+ loop engine (`loop.py`) with thin wrappers for Bash, PowerShell 7, and Windows PowerShell 5.1 (`loop.sh`/`loop.ps1`), the unified project-local lifecycle hook (`hook.py`), the Planner protocol (`planner.md`), installers, documentation, and offline smoke/unit tests. The launcher applies a finite batch budget, the stop/fail convention, optional deterministic guardrails, and any configured launch window. The human/Planner creates workspaces rather than a task-management application. See [README.md](README.md) for invocation and test status. Validate the real CLI, permission behavior, shell environment, and task quality locally before allocating substantial budgets.
+The package provides the shared execution protocol (`loop.md`), Python 3.10+ loop engine (`loop.py`) with thin wrappers for Bash, PowerShell 7, and Windows PowerShell 5.1 (`loop.sh`/`loop.ps1`), the unified project-local lifecycle hook (`hook.py`), the Planner protocol (`docs/planner.md`), installers, documentation, and offline smoke/unit tests. The launcher applies a finite batch budget, the stop/fail convention, optional deterministic guardrails, and any configured launch window. The human/Planner creates workspaces rather than a task-management application. See [README.md](../README.md) for invocation and test status. Validate the real CLI, permission behavior, shell environment, and task quality locally before allocating substantial budgets.
 
 CLI reference links for local compatibility checks: [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference), [Codex CLI reference](https://developers.openai.com/codex/cli/reference). CLI options may change. Choose a real backend that supports the noninteractive fresh-session contract. The harness has no dependency on these websites at runtime.

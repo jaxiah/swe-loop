@@ -15,7 +15,7 @@ function Assert-InstallRefused([string]$Message, [bool]$Update = $true) {
 }
 try {
     [IO.Directory]::CreateDirectory($source) | Out-Null
-    foreach ($item in @('install.ps1','SKILL.md','planner.md','DESIGN.md','docs','templates','agents')) {
+    foreach ($item in @('install.ps1','SKILL.md','docs','templates','agents')) {
         Copy-Item -LiteralPath (Join-Path $root $item) -Destination $source -Recurse
     }
     [IO.Directory]::CreateDirectory($target) | Out-Null
@@ -24,6 +24,8 @@ try {
     & "$source/install.ps1" -SkillsDir $skills
     & "$source/install.ps1" -SkillsDir $skills
     if (!(Test-Path "$target/agents/openai.yaml") -or
+        !(Test-Path "$target/docs/design.md") -or
+        !(Test-Path "$target/docs/planner.md") -or
         !(Test-Path "$target/docs/hooks.md") -or
         !(Test-Path "$target/templates/loop.py") -or
         !(Test-Path "$target/templates/hook.py") -or
@@ -59,7 +61,6 @@ try {
     [IO.File]::WriteAllText("$target/legacy/old.md", 'obsolete')
     $oldHash = (Get-FileHash "$target/legacy/old.md" -Algorithm SHA256).Hash
     Remove-Item -LiteralPath "$target/docs/hooks.md"
-    Remove-Item -LiteralPath "$target/docs"
     $migManifest = [ordered]@{}
     $curManifest = Get-Content -LiteralPath "$target/.swe-loop-install.json" -Raw | ConvertFrom-Json
     foreach ($p in $curManifest.PSObject.Properties) {
@@ -70,7 +71,7 @@ try {
     & "$source/install.ps1" -SkillsDir $skills -Update
     if ((Test-Path "$target/legacy") -or !(Test-Path "$target/docs/hooks.md")) { throw 'Cross-version manifest migration failed' }
 
-    Add-Content -LiteralPath "$target/planner.md" -Value 'local edit'
+    Add-Content -LiteralPath "$target/docs/planner.md" -Value 'local edit'
     Assert-InstallRefused 'Local edit'
     Write-Output 'PASS installer, update, cross-version migration, local preservation and snapshot independence'
 } finally {
