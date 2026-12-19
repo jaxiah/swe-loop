@@ -55,7 +55,7 @@ Initialize `<checkout>/.swe-loop/` once per checkout (default to untracked local
 
 ## 4. Write high-signal task instructions
 
-Synthesize the agreed plan into `<checkout>/.swe-loop/task-<slug>/instructions/01-goal.md` (add `02-design.md` only when genuinely needed). Keep it self-contained without the planning chat, and avoid cluttering it with machine boilerplate already recorded in `env.md`/`project.md`.
+Synthesize the initial agreed plan into `<checkout>/.swe-loop/task-<slug>/instructions/01-goal.md` (split out extra upfront docs such as `02-design.md` only when genuinely needed; append later answers, clarifications, and steering updates freely as subsequent numbered files like `02-...`, `03-...`, `04-...`). Keep it self-contained without the planning chat, and avoid cluttering it with machine boilerplate already recorded in `env.md`/`project.md`.
 
 Use this lightweight blueprint (adapt sections to the task; no rigid schema validator exists):
 
@@ -114,7 +114,7 @@ Present a concise review brief (roughly 10 lines) so the human can approve in un
   - PowerShell 7 / 5.1: `pwsh|powershell.exe -NoProfile -File .swe-loop/loop.ps1 task-<slug> N AGENT [--yolo] [MODEL [EFFORT]] [-- BACKEND_ARG ...]`
 
 Choose guardrails appropriate to the execution model (stronger guardrails pay off most for mid/weak execution models):
-- **`SWE_LOOP_CHECK_CMD`**: External acceptance command run by the launcher after each clean iteration; records real pass/fail and `SWE_LOOP_METRIC=...` (or last line) into `ledger.jsonl`, injects a compact `Check status:` header into the next fresh prompt, and auto-stops with `STOP.md` on pass (`SWE_LOOP_STOP_ON_CHECK_PASS=1`, default).
+- **`SWE_LOOP_CHECK_CMD`**: External acceptance command run by the launcher after each clean iteration (bounded by `SWE_LOOP_CHECK_TIMEOUT_S`, default `300` seconds); records real pass/fail and `SWE_LOOP_METRIC=...` (or last line) into `ledger.jsonl`, injects a compact `Check status:` header into the next fresh prompt, and auto-stops with `STOP.md` on pass (`SWE_LOOP_STOP_ON_CHECK_PASS=1`, default).
 - **`SWE_LOOP_MAX_STALL`**: Positive integer (e.g., `2` or `3`); auto-stops with `STOP.md` when consecutive failing checks make no change in `(exit, metric)`.
 - **`SWE_LOOP_ITER_TIMEOUT_S`**: Per-invocation hard wall-clock limit (kills the child process tree and exits `124` on timeout).
 - **`SWE_LOOP_NOT_BEFORE` / `SWE_LOOP_DEADLINE`**: Launch-window Unix timestamps when runs are time-boxed.
