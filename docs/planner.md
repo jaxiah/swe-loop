@@ -57,7 +57,7 @@ Initialize `<checkout>/.swe-loop/` once per checkout (default to untracked local
 
 ## 4. Write high-signal task instructions
 
-Synthesize the initial agreed plan into `<checkout>/.swe-loop/task-<slug>/instructions/01-goal.md` (split out extra upfront docs such as `02-design.md` only when genuinely needed). You do not need to specify everything upfront: while the execution loop is running or between batches, you can asynchronously append new numbered files (`02-...`, `03-...`, `04-...`) to `instructions/` to answer questions, refine scope, or steer execution, and `.swe-loop/hook.py` will surface them to the active session. Keep instructions self-contained without the planning chat, and avoid cluttering them with machine boilerplate already recorded in `env.md`/`project.md`.
+Synthesize the complete, self-contained plan for the milestone into `<checkout>/.swe-loop/task-<slug>/instructions/01-goal.md` (split out extra upfront docs such as `02-design.md` only when genuinely needed)—do not launch on a vague draft. Once the execution loop is running or between batches, you can still asynchronously append new numbered files (`02-...`, `03-...`, `04-...`) to `instructions/` to answer questions, resolve newly surfaced edge cases, or steer execution, and `.swe-loop/hook.py` will surface them to the active session. Keep instructions self-contained without the planning chat, and avoid cluttering them with machine boilerplate already recorded in `env.md`/`project.md`.
 
 Use this lightweight blueprint (adapt sections to the task; no rigid schema validator exists):
 
