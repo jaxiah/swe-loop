@@ -15,6 +15,7 @@ import unittest
 TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
 sys.path.insert(0, str(TEMPLATES))
 import hook  # noqa: E402
+import loop  # noqa: E402
 
 
 class UnifiedHookTests(unittest.TestCase):
@@ -241,6 +242,30 @@ class UnifiedHookTests(unittest.TestCase):
         (self.checkout / "app.py").write_text("print('v4')\n", encoding="utf-8")
         (self.task / "progress" / "iter-01.md").write_text("checkpoint\n", encoding="utf-8")
         self.assertEqual(hook.handle("codex", {"hook_event_name": "Stop"}), (0, None, None))
+
+        # Local git commit leaving clean working tree WITHOUT progress update -> still bounces once
+        self.journal = self.journal.parent / "journal-4"
+        self._activate_env()
+        hook.handle("claude", {"hook_event_name": "UserPromptSubmit"})
+        (self.checkout / "app.py").write_text("print('v5')\n", encoding="utf-8")
+        subprocess.run(["git", "add", "app.py"], cwd=str(self.checkout), check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "v5"],
+            cwd=str(self.checkout), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
+        code, out, err = hook.handle("claude", {"hook_event_name": "Stop"})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("progress/", out["reason"])
+
+    def test_run_check_timeout_kills_hanging_command(self) -> None:
+        hang_cmd = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+        t0 = time.monotonic()
+        code, metric = loop.run_check(hang_cmd, self.checkout, os.environ.copy(), timeout_s=1)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(code, 124)
+        self.assertEqual(metric, "check_timeout(1s)")
+        self.assertLess(elapsed, 10.0)
 
 
 if __name__ == "__main__":

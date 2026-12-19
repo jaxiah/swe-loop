@@ -286,9 +286,9 @@ done
 Both Bash and PowerShell launchers use `TASK N AGENT [--yolo] [MODEL [EFFORT]] [-- BACKEND_ARG ...]` (for example, `bash .swe-loop/loop.sh task-01-pipe-io 6 codex gpt-6.2-sol high`). `TASK` accepts either a bare directory name inside `.swe-loop/` or an explicit path. Every completed invocation immediately flushes one JSON line to `<task>/ledger.jsonl` and halts the batch on nonzero child exit or timeout.
 
 Optional deterministic guardrails (configured via environment variables; unset preserves minimal behavior) help mid-tier and weaker execution models converge:
-- `SWE_LOOP_CHECK_CMD`: runs from `<checkout>` after each `exit 0` invocation, captures `SWE_LOOP_METRIC=...` (or the last non-empty line) into `ledger.jsonl`, injects `Check status:` into the next prompt, and auto-stops with `STOP.md` (`reason=check_passed`) when the check exits `0` unless `SWE_LOOP_STOP_ON_CHECK_PASS=0`.
+- `SWE_LOOP_CHECK_CMD`: runs from `<checkout>` after each `exit 0` invocation (including after agent-written `STOP.md`, without overwriting `STOP.md`), captures `SWE_LOOP_METRIC=...` (or the last non-empty line) into `ledger.jsonl`, injects `Check status:` into the next prompt, and auto-stops with `STOP.md` (`reason=check_passed`) when the check exits `0` unless `SWE_LOOP_STOP_ON_CHECK_PASS=0`. Bounded by `SWE_LOOP_CHECK_TIMEOUT_S` (default `300` seconds; kills the check process tree and records `exit=124` on hang).
 - `SWE_LOOP_MAX_STALL`: auto-stops with `STOP.md` (`reason=stalled`) when consecutive failing checks repeat the identical `(exit, metric)` without progress.
-- `SWE_LOOP_ITER_TIMEOUT_S`: enforces a hard per-invocation wall-clock timeout, kills the child process tree, and exits `124` (`reason=iter_timeout`). Pair with `SWE_LOOP_ITER_SOFT_LIMIT_S` in `tools/claude_state_hook.py` for graceful wrap-up reminders.
+- `SWE_LOOP_ITER_TIMEOUT_S`: enforces a hard per-invocation wall-clock timeout, kills the child process tree, and exits `124` (`reason=iter_timeout`). Pair with `SWE_LOOP_ITER_SOFT_LIMIT_S` in `hook.py` for graceful wrap-up reminders.
 - `SWE_LOOP_NOT_BEFORE` / `SWE_LOOP_DEADLINE`: guard launch eligibility per invocation. See [README.md](README.md) for full details.
 
 ## 8. Feedback, blockers and stopping

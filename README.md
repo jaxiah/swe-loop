@@ -124,7 +124,8 @@ Omit model and effort for defaults, or pass `-` in the model position to specify
 
 | Variable | Set by | Effect |
 | --- | --- | --- |
-| `SWE_LOOP_CHECK_CMD` | User / Planner | External acceptance command run from `<checkout>` after each `exit 0` invocation (unless `STOP.md` exists). Captures `SWE_LOOP_METRIC=...` (or last line) into `ledger.jsonl` and injects `Check status:` into the next prompt. |
+| `SWE_LOOP_CHECK_CMD` | User / Planner | External acceptance command run from `<checkout>` after each `exit 0` invocation (even when `STOP.md` exists, without overwriting `STOP.md`). Captures `SWE_LOOP_METRIC=...` (or last line) into `ledger.jsonl` and injects `Check status:` into the next prompt. |
+| `SWE_LOOP_CHECK_TIMEOUT_S` | User / Planner | Positive seconds (default `300`). Hard wall-clock timeout for `SWE_LOOP_CHECK_CMD`; kills the check process tree and records `exit=124`, `metric=check_timeout(Ns)`. |
 | `SWE_LOOP_STOP_ON_CHECK_PASS` | User / Planner | `1` (default) writes `STOP.md` and exits `reason=check_passed` when check exits `0`. Set `0` to continue. |
 | `SWE_LOOP_MAX_STALL` | User / Planner | Positive integer. Writes `STOP.md` (`reason=stalled`) after this many consecutive failing checks with identical `(exit, metric)`. |
 | `SWE_LOOP_ITER_TIMEOUT_S` | User / Planner | Positive seconds. Hard per-invocation wall-clock timeout; kills child process tree, records `reason=iter_timeout`, and exits `124`. |

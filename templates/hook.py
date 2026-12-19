@@ -68,7 +68,7 @@ def snapshot_progress(task: Path) -> dict[str, str]:
 
 
 def git_worktree_fingerprint(checkout: Path) -> tuple[bool, str]:
-    """Return (has_dirty_product_files, sha256_fingerprint_of_status_and_diff)."""
+    """Return (in_git_repo, sha256_fingerprint_of_head_status_and_diffs)."""
     try:
         st = subprocess.run(
             ["git", "status", "--porcelain"],
@@ -83,6 +83,18 @@ def git_worktree_fingerprint(checkout: Path) -> tuple[bool, str]:
         )
         if st.returncode != 0:
             return False, ""
+        head_res = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=str(checkout),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+            check=False,
+        )
+        head = head_res.stdout.strip() if head_res.returncode == 0 else ""
         dirty_lines: list[str] = []
         for line in st.stdout.splitlines():
             if len(line) < 4:
@@ -90,20 +102,31 @@ def git_worktree_fingerprint(checkout: Path) -> tuple[bool, str]:
             rel = line[3:].strip().strip('"')
             if rel and not rel.startswith(".swe-loop/") and rel != ".swe-loop":
                 dirty_lines.append(line)
-        if not dirty_lines:
-            return False, ""
-        diff = subprocess.run(
-            ["git", "diff", "--", ".", ":(exclude).swe-loop"],
-            cwd=str(checkout),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=3,
-            check=False,
-        )
         h = sha256()
-        h.update("\n".join(sorted(dirty_lines)).encode("utf-8"))
+        h.update(head.encode("utf-8"))
         h.update(b"\0")
-        h.update(diff.stdout or b"")
+        h.update("\n".join(sorted(dirty_lines)).encode("utf-8"))
+        if dirty_lines:
+            diff_unstaged = subprocess.run(
+                ["git", "diff", "--", ".", ":(exclude).swe-loop"],
+                cwd=str(checkout),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+                check=False,
+            )
+            diff_staged = subprocess.run(
+                ["git", "diff", "--cached", "--", ".", ":(exclude).swe-loop"],
+                cwd=str(checkout),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+                check=False,
+            )
+            h.update(b"\0")
+            h.update(diff_unstaged.stdout or b"")
+            h.update(b"\0")
+            h.update(diff_staged.stdout or b"")
         return True, h.hexdigest()
     except (OSError, subprocess.SubprocessError):
         return False, ""
@@ -417,9 +440,9 @@ def handle(
             return 0, None, None
         if baseline.get("had_stop_at_start"):
             return 0, None, None
-        has_dirty, fp_now = git_worktree_fingerprint(checkout)
+        in_git, fp_now = git_worktree_fingerprint(checkout)
         fp_before = str(baseline.get("git_fingerprint_at_start", ""))
-        code_changed = has_dirty and fp_now != fp_before
+        code_changed = in_git and bool(fp_before) and fp_now != fp_before
         progress_now = snapshot_progress(task)
         progress_before = baseline.get("progress", {})
         if code_changed and progress_now == progress_before:

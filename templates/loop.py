@@ -24,6 +24,7 @@ POS_INT_RE = re.compile(r"^[1-9][0-9]*$")
 EPOCH_RE = re.compile(r"^[1-9][0-9]{0,9}$")
 EFFORT_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 FAMILY_RE = re.compile(r"(?:^|-)(codex|claude|copilot)$")
+DEFAULT_CHECK_TIMEOUT_S = 300
 
 
 def eprint(msg: str) -> None:
@@ -158,7 +159,12 @@ def kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
         pass
 
 
-def run_check(check_cmd: str, checkout: Path, env: dict[str, str]) -> tuple[int, str]:
+def run_check(
+    check_cmd: str,
+    checkout: Path,
+    env: dict[str, str],
+    timeout_s: int = DEFAULT_CHECK_TIMEOUT_S,
+) -> tuple[int, str]:
     ps_engine = os.environ.get("SWE_LOOP_PS_ENGINE")
     bash_exe = os.environ.get("SWE_LOOP_BASH_EXE")
     if ps_engine:
@@ -171,21 +177,30 @@ def run_check(check_cmd: str, checkout: Path, env: dict[str, str]) -> tuple[int,
         cmd = check_cmd
         use_shell = True
 
-    result = subprocess.run(
+    proc = subprocess.Popen(
         cmd,
         cwd=str(checkout),
         env=env,
         shell=use_shell,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
+        start_new_session=(os.name != "nt"),
     )
+    try:
+        stdout_bytes, _ = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        kill_process_tree(proc)
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        return 124, f"check_timeout({timeout_s}s)"
+
+    output = (stdout_bytes or b"").decode("utf-8", errors="replace")
     metric = ""
     last_nonempty = ""
-    for line in result.stdout.splitlines():
+    for line in output.splitlines():
         trimmed = line.strip()
         if trimmed:
             last_nonempty = trimmed
@@ -193,7 +208,7 @@ def run_check(check_cmd: str, checkout: Path, env: dict[str, str]) -> tuple[int,
                 metric = trimmed[len("SWE_LOOP_METRIC="):].strip()
     if not metric:
         metric = last_nonempty
-    return result.returncode, metric[:200]
+    return proc.returncode, metric[:200]
 
 
 def make_claude_hook_settings(hook_py: Path) -> Path:
@@ -250,6 +265,7 @@ def main() -> int:
         return 2
 
     iter_timeout = parse_positive_int("SWE_LOOP_ITER_TIMEOUT_S")
+    check_timeout = parse_positive_int("SWE_LOOP_CHECK_TIMEOUT_S") or DEFAULT_CHECK_TIMEOUT_S
     max_stall = parse_positive_int("SWE_LOOP_MAX_STALL")
     check_cmd = os.environ.get("SWE_LOOP_CHECK_CMD", "")
     stop_on_pass_raw = os.environ.get("SWE_LOOP_STOP_ON_CHECK_PASS", "")
@@ -447,7 +463,7 @@ def main() -> int:
                 return code
 
             if check_cmd:
-                check_exit, metric = run_check(check_cmd, checkout, child_env)
+                check_exit, metric = run_check(check_cmd, checkout, child_env, timeout_s=check_timeout)
                 eprint(f"[swe-loop] check invocation={i}/{budget} exit={check_exit} metric={metric}")
                 entry["check_exit"] = check_exit
                 entry["check_metric"] = metric
