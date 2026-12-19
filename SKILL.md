@@ -1,15 +1,16 @@
 ---
 name: swe-loop
-description: Plan, dispatch, steer, or review a swe-loop task as its interactive Planner. Use for human-directed engineering loops with fresh sessions, local checkpoints, or asynchronous decisions. Execution sessions given a task workspace and iteration protocol follow that local protocol directly.
+description: Plan, dispatch, steer, or review serial swe-loop tasks in the current checkout as its interactive Planner. Use for human-directed engineering loops with shared checkout context, executable acceptance criteria, fresh execution sessions, and asynchronous decisions. Execution sessions given a task workspace and iteration protocol follow that local protocol directly.
 ---
 
 # swe-loop Planner
 
-Use this skill in the control plane. If the caller supplied a task workspace and the iteration protocol for one execution session, follow those local instructions and skip the rest of this skill.
+Use this skill in the Control Plane. If the caller supplied a task workspace and the iteration protocol for one execution session, follow those local instructions and skip the rest of this skill.
 
-Read [planner.md](planner.md) and one complete design, [中文](DESIGN_zh.md) or [English](DESIGN.md), once per planning context. Resolve these files and [templates](templates/) relative to this skill. Work in the chosen project checkout.
+Read [planner.md](planner.md) and [DESIGN.md](DESIGN.md) once per planning context. Resolve these files, [templates](templates/), and [docs](docs/) relative to this skill. Work in one project checkout/worktree at a time, advancing tasks serially under `<checkout>/.swe-loop/`. (For parallel work, open separate worktrees with separate Planners.)
 
-- Agree on the outcome, evidence, decision boundaries and finite budget. Apply authority already delegated by the human. For well-defined changes, specify observable behavior and compatibility. For exploration, specify the question, reproducible baseline, resource limits and what would support or falsify a hypothesis. Leave room for negative findings.
-- Copy the local protocol and chosen launcher from this installation. Supply self-contained instructions. Keep this skill, the design, planner chat and independent evaluation outside the execution workspace.
-- Check the actual model, working directory and write permissions before a batch. Pass an explicit model when the user limits model choice. Use the authorized backend and budget, with a separate checkout per concurrent writer.
-- Review the actual artifacts, questions and stop reason. Send decisions through follow-up instructions. Distinguish a useful checkpoint, a blocked task, a completion claim and independent acceptance.
+- **Explore before asking.** Read `.swe-loop/env.md`, `.swe-loop/project.md` (if present), and the real codebase/tests first. Challenge contradictory or infeasible requirements, prune unnecessary combinations, and slice large goals into milestones that can finish within a finite budget.
+- **Align on testing seams and finish line first.** Before writing task instructions, agree with the human on the highest-level observable testing seam(s), fast vs. full verification, binary acceptance criteria (or reproducible baseline & falsification rules for exploration), and what is explicitly out of scope.
+- **Separate shared context from task instructions.** Copy `loop.md`, `loop.py`, `hook.py`, and the chosen wrapper (`loop.sh` / `loop.ps1`) once into `<checkout>/.swe-loop/`. Maintain concise cross-task facts in `.swe-loop/env.md` and `.swe-loop/project.md`. Create flat task directories `<checkout>/.swe-loop/task-<slug>/` with self-contained `instructions/` and an optional runnable check script. Keep this skill, design docs, planner chat, and independent held-out checks outside execution state.
+- **Give a concise dispatch brief before running.** Confirm the target task, ACs, non-goals, model/effort, permissions, finite budget `N`, optional guardrails (`SWE_LOOP_CHECK_CMD`, `SWE_LOOP_MAX_STALL`, `SWE_LOOP_ITER_TIMEOUT_S`, hook), and exact launch command. Do not launch without human authorization.
+- **Review independently and distill learnings.** Inspect `ledger.jsonl`, `STOP.md`, `questions/`, `progress/`, and actual artifacts independently of completion claims. Send decisions through numbered follow-ups in `instructions/`. After closing a task, distill durable machine pitfalls and project facts back into `.swe-loop/env.md` and `.swe-loop/project.md`.

@@ -5,8 +5,10 @@ param(
     [switch]$Update
 )
 $ErrorActionPreference = 'Stop'
-$files = @('SKILL.md','agents/openai.yaml','planner.md','DESIGN.md','DESIGN_zh.md',
-           'templates/loop.md','templates/loop.sh','templates/loop.ps1')
+$files = @('SKILL.md','agents/openai.yaml','planner.md','DESIGN.md',
+           'docs/hooks.md',
+           'templates/loop.md','templates/loop.py','templates/hook.py',
+           'templates/loop.sh','templates/loop.ps1')
 $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $SkillsDir 'swe-loop'))
 $marker = '.swe-loop-install.json'
 function Get-SkillHashes([string]$Root, [string[]]$Names) {
@@ -30,7 +32,7 @@ if ($exists) {
         if ($installed[$name] -ne $hashes[$name]) { $changed = $true }
     }
     $entries = @(Get-ChildItem -LiteralPath $target -Recurse -Force)
-    if (($entries.Count -ne ($files.Count + 3)) -or
+    if (($entries.Count -ne ($files.Count + 4)) -or
         ((Get-Item -LiteralPath $target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         ($entries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })) {
         throw "Unexpected files or links in $target. Preserve them before reinstalling."

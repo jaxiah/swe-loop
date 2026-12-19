@@ -8,7 +8,7 @@ src="$tmp/source copy"
 skills="$tmp/test skills"
 target="$skills/swe-loop"
 mkdir -p "$src" "$target"
-cp -R "$root"/{install.sh,SKILL.md,planner.md,DESIGN.md,DESIGN_zh.md,agents,templates} "$src/"
+cp -R "$root"/{install.sh,SKILL.md,planner.md,DESIGN.md,agents,docs,templates} "$src/"
 install_skill() { bash "$src/install.sh" --skills-dir "$skills" "$@"; }
 refuses() {
     local message=$1 output
@@ -22,8 +22,8 @@ refuses 'Unmanaged destination' --update
 rmdir "$target"
 install_skill
 install_skill
-[[ ! -e $target/install.sh && -f $target/agents/openai.yaml ]]
-for name in loop.md loop.sh loop.ps1; do cmp "$target/templates/$name" "$src/templates/$name"; done
+[[ ! -e $target/install.sh && -f $target/agents/openai.yaml && -f $target/docs/hooks.md ]]
+for name in loop.md loop.py hook.py loop.sh loop.ps1; do cmp "$target/templates/$name" "$src/templates/$name"; done
 cp "$target/templates/loop.md" "$tmp/task.md"
 echo 'new revision' >> "$src/templates/loop.md"
 refuses 'Rerun with'

@@ -1,6 +1,6 @@
 # swe-loop: design
 
-[中文设计文档](DESIGN_zh.md) | [Planner protocol](planner.md)
+[Planner protocol](planner.md) · [Project-local hooks](docs/hooks.md)
 
 ## 1. Purpose and design stance
 
@@ -78,37 +78,32 @@ flowchart LR
     subgraph CP[Control Plane]
         P
     end
-    subgraph S[Persistent State]
-        A[Task A Workspace]
-        B[Task B Workspace]
-        C[Task C Workspace]
+    subgraph S[Checkout .swe-loop/ State]
+        SH["Shared: env.md, project.md, loop.md, launcher"]
+        T1[task-01-...]
+        T2[task-02-...]
     end
     subgraph EP[Execution Plane]
-        EA[Task A Shell Loop]
-        EB[Task B Shell Loop]
-        EC[Task C Shell Loop]
+        E[Shell Loop: one active task at a time]
     end
-    P <--> A
-    P <--> B
-    P <--> C
-    A <--> EA
-    B <--> EB
-    C <--> EC
+    P <--> SH
+    P <--> T1
+    P <--> T2
+    SH --> E
+    T1 <--> E
 ```
 
-**Control Plane**: an interactive human and a Planner (typically a capable coding-agent session). They discuss goals, tradeoffs, technical design, resource limits and acceptance, initialize workspaces, and review or steer tasks. This is a logical responsibility, not a separate server, daemon or compulsory model call. The human can also read/write the files directly. The Planner can go offline after dispatch; it does not have to wait for or launch each execution iteration.
+**Control Plane**: an interactive human and a Planner (typically a capable coding-agent session) operating on one project checkout/worktree. They explore the repository first, align on high-level testing seams and binary acceptance criteria, prune scope into bounded milestones, maintain shared checkout context (`env.md`, `project.md`), and review or steer tasks asynchronously. For parallel tasks, the human opens separate Git worktrees with separate Planners rather than orchestrating multiple worktrees from one Planner.
 
-**Persistent State**: one task-local workspace per long-running task, inside the checkout it operates on. It is the durable interface between planes and between successive sessions. It also contains the local execution protocol and launcher. Task state supplements the real project code, test results, experiment outputs and environment; Markdown alone is not a replacement for those artifacts.
+**Persistent State**: one local `.swe-loop/` directory per checkout. Its root holds the shared execution protocol (`loop.md`), Python 3.10+ loop engine (`loop.py`), project-local lifecycle hook (`hook.py`), thin shell wrappers (`loop.sh`/`loop.ps1`), and optional cross-task context (`env.md`, `project.md`). Tasks sit flat as sibling `task-<slug>/` directories advanced serially over time. State supplements real code, test results, experiment outputs, and environment; Markdown does not replace those artifacts.
 
-**Execution Plane**: an ordinary shell repeats one noninteractive fresh coding-agent invocation. A session chooses work, uses tools, tests, records state, and exits. The next session discovers the updated state. No dedicated implementor/verifier, LLM orchestration layer or semantic scheduler is required. The launcher itself does not interpret tasks or feedback.
+**Execution Plane**: `loop.py` (invoked directly or via thin `loop.sh`/`loop.ps1` wrappers) runs fresh, noninteractive coding-agent invocations for one named task (`TASK N AGENT ...`), appends immediate-flush events to `<task>/ledger.jsonl`, auto-wires Claude hooks, and supports optional deterministic guardrails (external acceptance check `SWE_LOOP_CHECK_CMD`, stall breaker `SWE_LOOP_MAX_STALL`, per-iteration timeout `SWE_LOOP_ITER_TIMEOUT_S`). No dedicated implementor/verifier roles or LLM orchestrator are required.
 
-The boundaries are intentional. The Planner is harness-aware and task/project-aware; the execution agent is task-aware and needs only the local protocol, workspace, actual code and tools. The shell is not an intelligent component. Logical separation does not enforce OS permissions; model settings and ordinary sandbox/checkout policies still matter.
+The boundaries are intentional. The Planner is harness-aware and task/project-aware; the execution agent is task-aware and needs only the shared protocol/context, its task workspace, actual code, and tools. The shell enforces deterministic guardrails without semantic judgment. Logical separation does not enforce OS permissions; CLI sandboxes and checkout isolation still matter.
 
 ## 4. Installation and workspace layout
 
-From the source checkout, run `bash install.sh`, `pwsh -File install.ps1` or `powershell.exe -File install.ps1` to install the control plane as the user-level `$swe-loop` skill for Codex. It contains the Planner, full designs and execution templates. The Planner copies templates from the skill directory. Execution sessions need only the project and local task workspace. For updates use `--update` in Bash and `-Update` in PowerShell. Existing tasks retain their copies. The source layout below supports manual deployment.
-
-The global harness directory is a library of instructions and templates for the Control Plane (a different installation path is fine):
+From the source checkout, run `bash install.sh`, `pwsh -File install.ps1` or `powershell.exe -File install.ps1` to install the control plane as the user-level `$swe-loop` skill for Codex. It contains the Planner, full designs, execution templates, and optional Claude reminder tool. The Planner copies templates once into `<checkout>/.swe-loop/`. Execution sessions need only the project and local `.swe-loop/` state. For updates use `--update` in Bash and `-Update` in PowerShell. Existing checkouts retain their own copies.
 
 ```text
 ~/.swe-loop/
@@ -117,45 +112,50 @@ The global harness directory is a library of instructions and templates for the 
 ├── install.sh / install.ps1
 ├── README.md
 ├── DESIGN.md
-├── DESIGN_zh.md
 ├── planner.md
+├── docs/
+│   └── hooks.md
 ├── templates/
 │   ├── loop.md
+│   ├── loop.py
+│   ├── hook.py
 │   └── loop.sh / loop.ps1
 └── tests/
     ├── install.sh / install.ps1
-    └── smoke.sh / smoke.ps1
+    ├── smoke.sh / smoke.ps1
+    └── test_hooks.py
 ```
 
-The Planner creates an executable workspace under the actual project checkout:
+The Planner initializes one `.swe-loop/` under the project checkout with flat serial task directories:
 
 ```text
 project/
 ├── src/                         # actual project, any layout
 └── .swe-loop/
-    ├── PROJECT.md               # optional strategic memory for Planner
-    └── tasks/
-        ├── task-a/
-        │   ├── loop.md          # copied local protocol
-        │   ├── loop.sh          # or loop.ps1, copied launcher
-        │   ├── instructions/    # human-authorized guidance
-        │   │   └── 01-goal.md
-        │   ├── questions/
-        │   ├── notes/
-        │   ├── todo.md          # optional working state
-        │   ├── decisions.md     # optional
-        │   ├── progress/        # created on first iteration if needed
-        │   ├── scratch/         # optional
-        │   └── STOP.md          # present only when parked/stopped
-        ├── task-b/
-        └── task-c/
+    ├── env.md                   # optional: machine/test-env setup, toolchains, build/fast-test commands, pitfalls
+    ├── project.md               # optional: repo architecture, public contracts, invariants, cross-task facts
+    ├── loop.md                  # shared execution protocol (copied once from templates)
+    ├── loop.py                  # shared Python 3.10+ loop engine (copied once from templates)
+    ├── hook.py                  # shared project-local hook for Claude/Codex/Copilot (copied once from templates)
+    ├── loop.sh                  # or loop.ps1, thin wrapper around loop.py
+    ├── task-01-pipe-io/         # flat per-task directory (recommended prefix: task-<slug>)
+    │   ├── instructions/        # human/Planner-authorized spec & numbered follow-ups
+    │   │   └── 01-goal.md
+    │   ├── questions/           # blocking or decision questions
+    │   ├── notes/               # reusable findings
+    │   ├── progress/            # per-session checkpoints (created as needed)
+    │   ├── scratch/             # optional temporary scripts & raw logs
+    │   ├── todo.md              # optional working state
+    │   ├── decisions.md         # optional
+    │   ├── check.sh             # optional external acceptance check for SWE_LOOP_CHECK_CMD
+    │   ├── ledger.jsonl         # immediate-flush launcher event record
+    │   └── STOP.md              # present only when parked/stopped
+    └── task-02-file-safety/     # next serial task in the same checkout
 ```
 
-Minimum bootstrap: `loop.md`, one launcher, `instructions/` with at least one actionable human-authorized brief, `questions/`, and `notes/`. The Planner may initialize more state; the agent can create working files when needed. A brief per-session progress record is recommended by the local protocol; no parser enforces it or any record format. Additional documents and experiments may be stored as appropriate. The name and depth `.swe-loop/tasks/<task>` are a concrete launcher convention; keep them, or intentionally adapt the launcher. There is no prescribed design-document hierarchy, status JSON, configuration JSON or approval database.
+Minimum bootstrap: `.swe-loop/loop.md`, one shared launcher, and a `task-<slug>/` directory containing `instructions/` (with actionable acceptance criteria), `questions/`, and `notes/`. Execution sessions read `env.md` and `project.md` from `.swe-loop/` when present, with task-local `instructions/` overriding on any conflict. A task may include its own `task-<slug>/loop.md` only when a local protocol override is explicitly needed. The launcher locates `<checkout>` one directory above `.swe-loop/`.
 
-The Planner copies the protocol and shell script, not a symlink to the global installation. The protocol is generic in its source but local in its instance. A task continues even if the global harness changes or disappears. Upgrading the global templates affects newly created tasks only; changing a running task's protocol is an explicit human/Planner decision made at a stopped boundary. The workspace is self-contained with respect to harness instructions, not a copy of the coding-agent executable, project, credentials or compute environment.
-
-Default project state is local, not tracked by Git. Nothing in the harness automatically modifies `.gitignore`, commits, pushes, or uploads anything. The Planner can use `.git/info/exclude` or another appropriate local exclusion after discussing it; choose a storage/backup policy consciously. A separate shared project knowledge file is optional, is read primarily by the Planner, and is not injected into every execution session. Put the relevant project-wide constraints or references in the task's own instructions.
+The Planner copies the protocol and launcher locally rather than symlinking to the global installation. Default state is untracked via `.git/info/exclude`; the harness never automatically edits `.gitignore`, commits, pushes, or uploads. After closing a task, the Planner distills durable machine pitfalls and project facts back into `.swe-loop/env.md` and `project.md` for subsequent serial tasks.
 
 ## 5. Files are a communication interface
 
@@ -271,25 +271,25 @@ flowchart TD
 
 The iteration unit is a useful result or meaningful checkpoint, not a fixed TODO entry, time, token count or line count. It could be a tested implementation, a root-cause diagnosis, a regression test, a benchmark or a well-documented failed experiment. A small task may be completed in one session; a large item can span several. An agent can change its working queue as evidence changes without silently changing the task's authorized scope. Each session reads current instructions first, then selectively relevant state and code, avoiding replay of the entire history. It should leave enough evidence and information for a new session to proceed.
 
-The local `loop.md` template explains the behavior and termination convention. The launcher provides the absolute task path and protocol text as the prompt. It starts the external executable in the checkout (three directories above the task directory). No global design docs, other task state, or persistent Planner conversation are passed. The coding CLI may still load its own repo/user-level instructions and configuration; swe-loop does not disable them. Fresh means a new noninteractive invocation without resume/continue flags, not erasing a provider's caches, memories or system prompt. The selected backend must actually honor this convention.
+The shared `loop.md` template explains the behavior and termination convention. The launcher supplies `Task workspace` (the absolute task path), `Shared workspace` (`.swe-loop/`), an optional `Check status` line, and `loop.md` as the prompt, starting the external executable in `<checkout>` (one directory above `.swe-loop/`). For delivery tasks, the protocol asks the session to work continuously while context is healthy until at least one failing AC turns green or the milestone completes, avoiding premature exits after tiny edits.
 
-The essential shell logic is only:
+The essential shell logic remains concise:
 
 ```bash
 for ((i=1; i<=n; i++)); do
     [[ ! -e "$task/STOP.md" ]] || break
-    prompt=$(printf 'Task workspace: %s\n\n' "$task"; cat -- "$task/loop.md")
+    prompt=$(printf 'Task workspace: %s\nShared workspace: %s\n\n' "$task" "$shared"; cat -- "$protocol")
     "$@" "$prompt"
 done
 ```
 
-The Bash and PowerShell launchers validate arguments, locate the checkout, report invocations on stderr, and stop on a nonzero child exit. For Codex, Claude Code, and GitHub Copilot CLI, `N AGENT [MODEL [EFFORT]] [-- BACKEND_ARG ...]` maps those choices to native CLI arguments. For example, run `bash .swe-loop/tasks/task-a/loop.sh 10 codex gpt-6.2-sol high`. A hyphenated command prefix is allowed. The suffix selects the mapping, and the supplied command is the one invoked.
+Both Bash and PowerShell launchers use `TASK N AGENT [--yolo] [MODEL [EFFORT]] [-- BACKEND_ARG ...]` (for example, `bash .swe-loop/loop.sh task-01-pipe-io 6 codex gpt-6.2-sol high`). `TASK` accepts either a bare directory name inside `.swe-loop/` or an explicit path. Every completed invocation immediately flushes one JSON line to `<task>/ledger.jsonl` and halts the batch on nonzero child exit or timeout.
 
-Omit model and effort to use the backend's defaults. Use `-` for the model to specify only the effort. Shorthand sends the prompt through stdin when launching a Windows `.cmd` or `.bat` wrapper. Existing full commands and custom executables can supply native arguments directly. For a recognized backend, `--raw` explicitly selects that form. Native arguments keep the final prompt argument convention. The backend's normal configuration and permissions apply in either form.
-
-`N` counts attempted agent invocations in this batch; it is not a measure of work, a cost/time/turn limit or a completion condition. A subsequent run starts a new budget, not a continuation of a chat. The printed counter resets; historical progress lives in uniquely named files, not the counter. Set per-session limits with the CLI or OS if needed. A session that never exits can stall the batch; no timeout or process-tree manager is built in. Logs are ordinary terminal output unless the user elects to capture them. The launcher does not perform the original slide's omitted record/commit/sync operations; recording is part of the agent protocol, and any Git operation must respect explicit instructions.
-
-The launcher can check an optional start and deadline at each fresh launch. The host or backend owns any required deadline for a running process, and the task environment owns access to its resources. See [the launcher contract](README.md#review-stop-and-resume) for the environment variables and recorded outcomes.
+Optional deterministic guardrails (configured via environment variables; unset preserves minimal behavior) help mid-tier and weaker execution models converge:
+- `SWE_LOOP_CHECK_CMD`: runs from `<checkout>` after each `exit 0` invocation, captures `SWE_LOOP_METRIC=...` (or the last non-empty line) into `ledger.jsonl`, injects `Check status:` into the next prompt, and auto-stops with `STOP.md` (`reason=check_passed`) when the check exits `0` unless `SWE_LOOP_STOP_ON_CHECK_PASS=0`.
+- `SWE_LOOP_MAX_STALL`: auto-stops with `STOP.md` (`reason=stalled`) when consecutive failing checks repeat the identical `(exit, metric)` without progress.
+- `SWE_LOOP_ITER_TIMEOUT_S`: enforces a hard per-invocation wall-clock timeout, kills the child process tree, and exits `124` (`reason=iter_timeout`). Pair with `SWE_LOOP_ITER_SOFT_LIMIT_S` in `tools/claude_state_hook.py` for graceful wrap-up reminders.
+- `SWE_LOOP_NOT_BEFORE` / `SWE_LOOP_DEADLINE`: guard launch eligibility per invocation. See [README.md](README.md) for full details.
 
 ## 8. Feedback, blockers and stopping
 
@@ -320,42 +320,28 @@ When the Control Plane plans to follow a task actively, it can authorize a short
 
 The shell returning success merely says the invocations finished normally or no more were launched. It does not mean tests passed or task accepted. A nonzero child exit stops the batch; inspect working changes and notes before retrying. Interrupted writes and partial changes can survive, so recover from actual code and records, not assumptions. If the batch ran out of budget, review the state before authorizing another one. Count all fresh starts, including interrupted sessions, against the task’s total authorization.
 
-## 9. Human attention, concurrency and model heterogeneity
+## 9. Human attention, serial tasks, and parallel worktrees
 
-```mermaid
-sequenceDiagram
-    participant H as Human + Planner
-    participant A as Task A workspace/loop
-    participant B as Task B workspace/loop
-    participant C as Task C workspace/loop
-    H->>A: Agree instructions and dispatch N
-    H->>B: Agree instructions and dispatch N
-    A->>A: Work, record blocker, park
-    H->>C: Agree instructions and dispatch N
-    B->>B: Complete and record evidence
-    H->>A: Review and write answer
-    H->>A: Remove STOP after exit and resume
-    H->>B: Review and accept when convenient
-```
+One Planner operates on one checkout/worktree, advancing flat tasks serially under `.swe-loop/task-<slug>/` with shared `env.md`, `project.md`, `loop.md`, and launcher. Use a strong model in the Control Plane to explore the repo, define testing seams and binary acceptance criteria, and review independently; use more economical models in the Execution Plane backed by optional external checks, stall breakers, and timeouts.
 
-Each task is scoped independently and can have different budgets and execution models. A parked task consumes no further invocations until restarted; unrelated tasks need not wait. Use a high-capability model for high-uncertainty design and decision support, and experiment with less expensive models for execution. Good instructions and objective feedback reduce the reasoning burden, but cheap models are not guaranteed adequate. Change model/backend manually between batches if necessary. The two planes need not use the same provider or CLI. There is no automatic escalation policy.
-
-Workspace state isolation is distinct from code isolation. Do not run concurrent writing agents in the same checkout, or two loops against the same task, unless deliberately coordinated. There is no lock manager or worktree manager. For concurrent writing tasks in one repo, manually create separate branches/checkouts/worktrees with Git, place `.swe-loop/tasks/...` inside each actual checkout, and initialize each local workspace there. The Planner can keep track of their locations. Multiple unrelated repositories also work. Merge conflicts, dependency order, shared GPU memory, disk, service capacity, credentials and rate limits are still real constraints. Review integration separately; never assume independent branches imply semantic compatibility. Keep the execution agent within its own scope; the local protocol is not a security sandbox.
+When concurrent writing tasks are needed, the human creates separate Git worktrees/branches, each with its own `.swe-loop/` and its own Planner (optionally copying `.swe-loop/{env.md,project.md}` as a snapshot on setup). There is no cross-worktree orchestrator, lock manager, or worktree manager. Merge conflicts, shared GPU/disk capacity, and rate limits remain host/human responsibilities.
 
 ## 10. What the harness enforces and what it does not
 
 | Mechanism | Actual mechanism in this package | Boundary |
 |---|---|---|
-| Finite iteration budget | Shell `for` loop | Counts invocations only |
-| Early stop | Shell tests `STOP.md` at boundaries | Not an immediate interrupt |
-| Process failure | Child exit checks in Bash and PowerShell | No semantic failure detection |
+| Finite iteration budget | Python `loop.py` (`for` loop via thin `loop.sh`/`loop.ps1`) | Counts invocations in this batch |
+| Early stop | Launcher tests `STOP.md` at boundaries; hook blocks new shell calls if `STOP.md` appears mid-run | Does not kill an already-running command without timeout/OS control |
+| Per-iteration hard timeout (opt-in) | `SWE_LOOP_ITER_TIMEOUT_S` kills child process tree | Opt-in (`taskkill /T /F` on Windows, `killpg` on POSIX) |
+| External check & stall breaker (opt-in) | `SWE_LOOP_CHECK_CMD` + `SWE_LOOP_MAX_STALL` + `ledger.jsonl` | Mechanical exit/metric check only, no semantic inference |
+| Project-local lifecycle hooks | `.swe-loop/hook.py` (Claude auto-wired; Codex & Copilot project-local init) | Protects `instructions/`/`loop.*`, guards `git push`/`STOP.md`, reminds on state/soft-limit, nudges once on `Stop` for missing `progress/` |
+| Process failure | Child exit checks in `loop.py` | No semantic failure detection |
 | Fresh invocation | New external CLI process per iteration | Backend flags/config can change semantics |
-| State recovery | Task-local files and prompt | No schema/required-field validator |
-| Human authority | Planner/agent protocol and actual CLI permissions | No hard approval gate or ACL |
-| Task verification | Agent tests/evidence and final review | No independent in-loop Verifier |
-| Concurrency | Separate task directories, manual checkouts | No locks, process management or conflict resolution |
+| State recovery | Shared `env.md`/`project.md` + task files + `Check status` | No schema/required-field validator |
+| Human authority | Planner/agent protocol, pre-tool guards, and CLI permissions | Not an OS-level security sandbox |
+| Parallel isolation | Separate worktree + `.swe-loop/` + Planner per concurrent task | No lock manager or conflict resolution |
 
-Do not add mechanisms merely because they are theoretically desirable. There is deliberately no Python runtime, dedicated role dispatcher, orchestration agent, task DAG, fixed artifact hierarchy, validator, handoff ID, structured feedback database, global task dashboard, auto-commit/merge/push, background daemon or automatic model routing. These may be useful if an observed problem justifies them, but are not required for the experiment. The package includes smoke tests of the launcher, not software proving LLM compliance.
+Do not add multi-role pipelines (Implementor/Verifier), mandatory approval state machines (`INTENT`/`PLAN` validators), an LLM orchestrator, a task DAG, a global dashboard, auto-commit/merge/push, or a background daemon. Keep only thin, deterministic, testable guardrails. The included smoke tests verify launcher and hook mechanics, not LLM compliance.
 
 ## 11. How to evaluate the experiment
 

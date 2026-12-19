@@ -15,7 +15,7 @@ function Assert-InstallRefused([string]$Message, [bool]$Update = $true) {
 }
 try {
     [IO.Directory]::CreateDirectory($source) | Out-Null
-    foreach ($item in @('install.ps1','SKILL.md','planner.md','DESIGN.md','DESIGN_zh.md','templates','agents')) {
+    foreach ($item in @('install.ps1','SKILL.md','planner.md','DESIGN.md','docs','templates','agents')) {
         Copy-Item -LiteralPath (Join-Path $root $item) -Destination $source -Recurse
     }
     [IO.Directory]::CreateDirectory($target) | Out-Null
@@ -23,8 +23,12 @@ try {
     [IO.Directory]::Delete($target)
     & "$source/install.ps1" -SkillsDir $skills
     & "$source/install.ps1" -SkillsDir $skills
-    if (!(Test-Path "$target/agents/openai.yaml") -or (Test-Path "$target/install.ps1")) { throw 'Package contents' }
-    foreach ($name in 'loop.md','loop.sh','loop.ps1') {
+    if (!(Test-Path "$target/agents/openai.yaml") -or
+        !(Test-Path "$target/docs/hooks.md") -or
+        !(Test-Path "$target/templates/loop.py") -or
+        !(Test-Path "$target/templates/hook.py") -or
+        (Test-Path "$target/install.ps1")) { throw 'Package contents' }
+    foreach ($name in 'loop.md','loop.py','hook.py','loop.sh','loop.ps1') {
         if ((Get-FileHash "$target/templates/$name").Hash -ne (Get-FileHash "$source/templates/$name").Hash) {
             throw "Template mismatch for $name"
         }

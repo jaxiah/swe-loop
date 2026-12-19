@@ -17,8 +17,10 @@ mkdir -p -- "$skills"
 skills=$(cd -- "$skills" && pwd -P)
 target=$skills/swe-loop
 marker=.swe-loop-install.json
-files=(SKILL.md agents/openai.yaml planner.md DESIGN.md DESIGN_zh.md
-       templates/loop.md templates/loop.sh templates/loop.ps1)
+files=(SKILL.md agents/openai.yaml planner.md DESIGN.md
+       docs/hooks.md
+       templates/loop.md templates/loop.py templates/hook.py
+       templates/loop.sh templates/loop.ps1)
 hash=(sha256sum)
 if ! command -v sha256sum >/dev/null; then hash=(shasum -a 256); fi
 
@@ -41,15 +43,15 @@ existing=no
 if [[ -e $target || -L $target ]]; then
     [[ -d $target && ! -L $target && -f $target/$marker && ! -L $target/$marker ]] ||
         die "Unmanaged destination: $target"
-    for sub in agents templates; do
+    for sub in agents docs templates; do
         [[ -d $target/$sub && ! -L $target/$sub ]] || die "Unexpected directory or link: $sub"
     done
     original=$(tr -d '[:space:]' < "$target/$marker")
     installed=$(manifest "$target" "${files[@]}")
     [[ $installed == "$original" ]] || die 'Local edit or invalid installation manifest'
     shopt -s dotglob nullglob
-    entries=("$target"/* "$target"/templates/* "$target"/agents/*)
-    (( ${#entries[@]} == ${#files[@]} + 3 )) || die "Unexpected files in $target"
+    entries=("$target"/* "$target"/agents/* "$target"/docs/* "$target"/templates/*)
+    (( ${#entries[@]} == ${#files[@]} + 4 )) || die "Unexpected files in $target"
     if [[ $installed == "$wanted" ]]; then echo "Already current: $target"; exit 0; fi
     [[ $update == yes ]] || die 'Rerun with --update to replace the installed snapshot.'
     existing=yes
@@ -67,7 +69,7 @@ cleanup() {
     if [[ -d $stage ]]; then rm -rf -- "$stage"; fi
 }
 trap cleanup EXIT
-mkdir "$stage/agents" "$stage/templates"
+mkdir "$stage/agents" "$stage/docs" "$stage/templates"
 for name in "${files[@]}"; do cp -- "$root/$name" "$stage/$name"; done
 copied=$(manifest "$stage" "${files[@]}")
 [[ $copied == "$wanted" ]] || die 'Copy verification failed'
