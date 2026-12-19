@@ -423,6 +423,10 @@ def main() -> int:
                         stats = json.loads(stats_file.read_text(encoding="utf-8"))
                         if isinstance(stats.get("tool_calls"), int):
                             entry["tool_calls"] = stats["tool_calls"]
+                        for stat_key in ("hook_blocks", "hook_notices", "stop_bounces"):
+                            val = stats.get(stat_key)
+                            if isinstance(val, int) and val > 0:
+                                entry[stat_key] = val
                     except (OSError, ValueError):
                         pass
             finally:

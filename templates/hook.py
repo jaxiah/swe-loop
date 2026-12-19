@@ -120,17 +120,20 @@ def write_once(path: Path, data: dict[str, object]) -> bool:
         return False
 
 
-def increment_tool_calls(journal: Path) -> None:
+def increment_stat(journal: Path, key: str) -> None:
     stats_path = journal / "stats.json"
-    count = 0
+    data: dict[str, int] = {}
     if stats_path.is_file():
         try:
-            count = int(json.loads(stats_path.read_text(encoding="utf-8")).get("tool_calls", 0))
+            loaded = json.loads(stats_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = {k: int(v) for k, v in loaded.items() if isinstance(v, int)}
         except (OSError, ValueError, TypeError):
-            count = 0
+            data = {}
+    data[key] = data.get(key, 0) + 1
     stats_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = journal / f"stats.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps({"tool_calls": count + 1}) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(data) + "\n", encoding="utf-8")
     try:
         tmp.replace(stats_path)
     except OSError:
@@ -337,6 +340,7 @@ def handle(
         tool_name, tool_args = extract_tool(payload)
         reason = check_pre_tool(tool_name, tool_args, task, shared, checkout)
         if reason:
+            increment_stat(journal, "hook_blocks")
             if backend == "claude":
                 return 0, {
                     "hookSpecificOutput": {
@@ -355,7 +359,7 @@ def handle(
         return 0, None, None
 
     if kind == "post_tool":
-        increment_tool_calls(journal)
+        increment_stat(journal, "tool_calls")
         reminders: list[str] = []
 
         notices = sorted(journal.glob("notice-*.json"), reverse=True)
@@ -388,6 +392,7 @@ def handle(
 
         if not reminders:
             return 0, None, None
+        increment_stat(journal, "hook_notices")
         text = " ".join(reminders)
         if backend == "claude":
             raw_event = str(payload.get("hook_event_name") or "PostToolUse")
@@ -419,6 +424,7 @@ def handle(
         progress_before = baseline.get("progress", {})
         if code_changed and progress_now == progress_before:
             if write_once(journal / "stop-bounce.json", {"bounced": True}):
+                increment_stat(journal, "stop_bounces")
                 reason = (
                     "Code changes were detected in this session without a new or updated checkpoint in progress/. "
                     "Write a brief checkpoint in progress/ (artifact/revision, ACs moved, remaining work, replay command) "

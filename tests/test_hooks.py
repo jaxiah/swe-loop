@@ -168,6 +168,8 @@ class UnifiedHookTests(unittest.TestCase):
             "tool_input": {"file_path": str(self.task / "progress" / "01.md")},
         }
         self.assertEqual(hook.handle("claude", progress_edit), (0, None, None))
+        stats = json.loads((self.journal / "stats.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(stats["hook_blocks"], 6)
 
     def test_post_tool_state_changes_soft_limit_and_stats(self) -> None:
         started = 1_700_000_000
@@ -192,6 +194,8 @@ class UnifiedHookTests(unittest.TestCase):
         code, out, err = hook.handle("codex", {"hook_event_name": "PostToolUse"}, now_epoch=started + 605)
         self.assertIn("Soft iteration time limit (600s) reached", out["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(hook.handle("codex", {"hook_event_name": "PostToolUse"}, now_epoch=started + 610), (0, None, None))
+        stats = json.loads((self.journal / "stats.json").read_text(encoding="utf-8"))
+        self.assertEqual(stats["hook_notices"], 2)
 
     def test_stop_hook_bounces_once_when_code_changed_without_progress(self) -> None:
         subprocess.run(["git", "init"], cwd=str(self.checkout), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -217,6 +221,8 @@ class UnifiedHookTests(unittest.TestCase):
 
         # Second Stop in same session is allowed (never loops infinitely)
         self.assertEqual(hook.handle("claude", {"hook_event_name": "Stop"}), (0, None, None))
+        stats = json.loads((self.journal / "stats.json").read_text(encoding="utf-8"))
+        self.assertEqual(stats["stop_bounces"], 1)
 
         # Fresh journal with progress/ updated -> allowed immediately on Codex
         self.journal = self.journal.parent / "journal-2"

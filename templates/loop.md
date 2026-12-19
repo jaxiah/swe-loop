@@ -4,7 +4,7 @@ You are a fresh coding-agent session working on one task. The prompt supplies `T
 
 ## 1. Recover context
 
-- Read `env.md` and `project.md` inside `Shared workspace` if present for machine setup, build/test commands, and project invariants. Task files in `instructions/` override shared files on any conflict.
+- Read `env.md` and `project.md` inside `Shared workspace` if present for machine setup, build/test commands, and project invariants (and follow links into `knowledge/` only for subsystems this task touches). Task files in `instructions/` override shared files on any conflict.
 - Read all human instructions in `instructions/` before choosing work. Respect explicit supersession and question references; if instructions are missing or contradictory, ask rather than invent a goal.
 - Inspect any `Check status` block in the prompt (or `ledger.jsonl`), open `questions/`, relevant `notes/`, and the latest `progress/` checkpoint, then inspect the real codebase and environment. Do not replay stale history unnecessarily.
 

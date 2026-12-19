@@ -11,7 +11,7 @@
 2. **Async state-change & soft time-limit reminders (`PostToolUse` / `postToolUse`)**:
    - Watches `instructions/**/*.md` and `STOP.md` and injects a reminder on the next tool return whenever they change.
    - Emits a one-time wrap-up reminder once `SWE_LOOP_ITER_SOFT_LIMIT_S` elapses from `SWE_LOOP_SESSION_STARTED`.
-   - Records a lightweight `tool_calls` counter that `loop.py` appends to `<task>/ledger.jsonl`.
+   - Records lightweight `tool_calls`, `hook_blocks`, `hook_notices`, and `stop_bounces` counters that `loop.py` appends to `<task>/ledger.jsonl` (non-zero guard counters only).
 3. **Missing-checkpoint guard (`Stop`, Claude Code & Codex CLI)**:
    - If the session modified repository code outside `.swe-loop/` without creating or updating a file in `<task>/progress/`, blocks exit **at most once** to ask for a brief handoff checkpoint (never loops infinitely).
 
