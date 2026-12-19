@@ -59,7 +59,7 @@ Initialize `<checkout>/.swe-loop/` once per checkout (default to untracked local
 
 Synthesize the complete, self-contained plan for the milestone into `<checkout>/.swe-loop/task-<slug>/instructions/01-goal.md` (split out extra upfront docs such as `02-design.md` only when genuinely needed)—do not launch on a vague draft. Once the execution loop is running or between batches, you can still asynchronously append new numbered files (`02-...`, `03-...`, `04-...`) to `instructions/` to answer questions, resolve newly surfaced edge cases, or steer execution, and `.swe-loop/hook.py` will surface them to the active session. Keep instructions self-contained without the planning chat, and avoid cluttering them with machine boilerplate already recorded in `env.md`/`project.md`.
 
-Use this lightweight blueprint (adapt sections to the task; no rigid schema validator exists):
+Use this lightweight blueprint for `01-goal.md` and any substantial new sub-goal appended later (adapt sections to the task; no rigid schema validator exists). For short mid-run follow-ups (e.g., `02-answer-001.md` or a narrow steering adjustment), skip the full template and write only the delta: which question or prior instruction it answers/supersedes, the exact decision or change, and any new or updated AC pass condition.
 
 ```markdown
 # <Task or Milestone Title>
