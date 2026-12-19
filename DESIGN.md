@@ -17,52 +17,19 @@ Human participation and human-agent synchronization are distinct. A human can pa
 
 The design principle is **standardize communication, not the workflow**. The project and task determine how much planning, documentation and experimentation are necessary. The harness supplies a stable communication convention and a short-lived execution unit, not a prescribed software development process.
 
-## 2. Inspiration and design principles
+## 2. Design principles
 
-### 2.1 Chen Lequn's disclosed approach
+### 2.1 Execution Plane principles
 
-The direct inspiration is Chen Lequn's AgentSys talk about building Lotus, a large-model training framework, with coding agents. The talk took place on November 17, 2026; the written material is dated December 10, 2026. Our interest here is the agent loop, not Lotus's distributed-training architecture or performance claims.
+The Execution Plane is intentionally minimal: a finite outer loop launches one fresh, noninteractive coding-agent session at a time, and all cross-session state lives in local files under `.swe-loop/`.
 
-Primary material: [Chinese talk transcript](https://abcdabcd987.com/2026/12/10/lotus-2611-agentsys/), [English transcript](https://le.qun.ch/en/blog/2026/12/10/lotus-2611-agentsys/), [Slide 27](https://abcdabcd987.com/images/20261210-lotus-2611-agentsys/slide_27.png), [Slide 28](https://abcdabcd987.com/images/20261210-lotus-2611-agentsys/slide_28.png).
+Three core principles shape execution:
 
-Slide 27 shows this explicitly simplified outer loop:
+1. **Fresh sessions, bounded batches**: Each invocation starts with a clean context window and relies on the coding agent's own internal reasoning/tool/test loop. Context never accumulates stale debugging transcripts across iterations, and a finite budget `N` bounds unattended work.
+2. **State lives in files**: Objectives, constraints, questions, checkpoints, and reusable discoveries are plain Markdown files alongside the real repository code. Any session (or human) can inspect state directly, steer asynchronously, or resume from a checkpoint without replaying chat history.
+3. **Deterministic guardrails, not heavyweight orchestration**: Reliable delivery depends on clear acceptance criteria, reproducible testing seams, and objective verification—not multi-role agent pipelines or LLM schedulers. Where mid-tier or economical execution models need stronger convergence support, the harness adds thin, deterministic, testable mechanisms: an external acceptance check (`SWE_LOOP_CHECK_CMD` with timeout), a stall breaker (`SWE_LOOP_MAX_STALL`), hard/soft iteration timeouts, and project-local lifecycle hooks (`hook.py`).
 
-```bash
-for iteration in $(seq 1 "$N"); do
-    claude -p "$(cat loop.md)"
-    # record, commit, sync
-done
-```
-
-The slide gives three short principles: "Fresh session.", "One useful next item.", "State lives in files." The difficult part, as the talk emphasizes, is the task and its feedback, not the loop. A single session can use the coding agent's existing internal reasoning/tool/test loop; it is not one model inference or one tool call.
-
-Slide 28 depicts the following directory (example filenames retained):
-
-```text
-loop/
-├── loop.sh
-├── loop.md
-├── instructions/
-│   ├── 01-project-goal.md
-│   └── 02-followup-iter-100.md
-├── questions/
-│   └── 002-bf16-grad-reduce.md
-├── notes/
-│   └── 21-m6-bf16-grad-reduce.md
-├── todo.md
-├── decisions.md
-├── progress/
-│   └── iter-101.md
-└── scratch/
-```
-
-The speaker describes `instructions/` as human input, `questions/` as requests to the human for answers or decisions, and `notes/` as material for the human and later sessions. The remaining files are agent bookkeeping. He reports using this small setup for substantial framework construction and research. The example follow-up filename suggests that guidance can be added after many iterations.
-
-What is **not** established by these slides and the quoted explanation: the actual `loop.md` text; exact launch, logging, commit and sync behavior; termination, budget and failure policy beyond the simplified slide; how questions expire or are resolved; whether workspaces are per task; the amount or frequency of human work; whether a separate interactive planner exists; how verification and production integration are handled for each iteration. We do not infer hidden mechanisms as facts, or claim to reproduce unreleased code. A human alone, or a human assisted by an interactive model, could perform the control activities outside such a loop.
-
-For swe-loop we deliberately take the disclosed mechanism as a sufficient initial Execution Plane hypothesis: one general-purpose fresh session at a time, a finite invocation budget, one useful next item, local files as the shared state, and no role scheduler. Our locally authored protocol and tiny stop convention are implementation choices, not quotations from Chen's actual prompt.
-
-### 2.2 Control Plane design principles
+### 2.2 Control Plane principles
 
 The Control Plane separates high-uncertainty design and human decision-making from bounded execution. Its purpose is to clarify objectives, explore technical alternatives, set scope and resource limits, define appropriate evidence for acceptance, and steer ongoing tasks through feedback. The human retains authority over material decisions and final acceptance. The Planner can assist with all these activities without remaining online during execution.
 
@@ -103,7 +70,7 @@ The boundaries are intentional. The Planner is harness-aware and task/project-aw
 
 ## 4. Installation and workspace layout
 
-From the source checkout, run `bash install.sh`, `pwsh -File install.ps1` or `powershell.exe -File install.ps1` to install the control plane as the user-level `$swe-loop` skill for Codex. It contains the Planner, full designs, execution templates, and optional Claude reminder tool. The Planner copies templates once into `<checkout>/.swe-loop/`. Execution sessions need only the project and local `.swe-loop/` state. For updates use `--update` in Bash and `-Update` in PowerShell. Existing checkouts retain their own copies.
+From the source checkout, run `bash install.sh`, `pwsh -File install.ps1` or `powershell.exe -File install.ps1` to install the control plane as the user-level `$swe-loop` skill for Codex. It contains the Planner protocol, design and hook documentation, and execution templates (`loop.md`, `loop.py`, `hook.py`, `loop.sh`, `loop.ps1`). The Planner copies templates once into `<checkout>/.swe-loop/`. Execution sessions need only the project and local `.swe-loop/` state. For updates use `--update` in Bash and `-Update` in PowerShell. Existing checkouts retain their own copies.
 
 ```text
 ~/.swe-loop/
@@ -133,7 +100,8 @@ project/
 ├── src/                         # actual project, any layout
 └── .swe-loop/
     ├── env.md                   # optional: machine/test-env setup, toolchains, build/fast-test commands, pitfalls
-    ├── project.md               # optional: repo architecture, public contracts, invariants, cross-task facts
+    ├── project.md               # optional: concise index of repo architecture, public contracts, invariants (<=80 lines)
+    ├── knowledge/               # optional: deeper subsystem/milestone invariants linked from project.md
     ├── loop.md                  # shared execution protocol (copied once from templates)
     ├── loop.py                  # shared Python 3.10+ loop engine (copied once from templates)
     ├── hook.py                  # shared project-local hook for Claude/Codex/Copilot (copied once from templates)
@@ -147,7 +115,7 @@ project/
     │   ├── scratch/             # optional temporary scripts & raw logs
     │   ├── todo.md              # optional working state
     │   ├── decisions.md         # optional
-    │   ├── check.sh             # optional external acceptance check for SWE_LOOP_CHECK_CMD
+    │   ├── check.py             # optional external acceptance check (.py/.sh/.ps1) for SWE_LOOP_CHECK_CMD
     │   ├── ledger.jsonl         # immediate-flush launcher event record
     │   └── STOP.md              # present only when parked/stopped
     └── task-02-file-safety/     # next serial task in the same checkout
@@ -249,7 +217,7 @@ flowchart TD
 4. The human/Planner may inspect state while running, answer questions, or leave the task entirely. Review when convenient; no per-iteration meeting is required. To apply a major design change, stop at a safe boundary and coordinate the change.
 5. When finished, parked, failed, or budget-exhausted, inspect the actual evidence. Decide whether to continue, adjust instructions and resources, abandon, or accept. A completion claim is not final acceptance. Merge/integration remains explicitly human-authorized; archive task state if useful.
 
-A Planner can be a long-lived session for a related workstream. Strategic context (architecture, project constraints, long-term preferences and prior decisions) is valuable across tasks; detailed implementation tool traces often are not. Distill critical project knowledge into project docs or optional `PROJECT.md`, and task knowledge into the relevant workspace. Change Planner when workstreams diverge or context becomes stale. Fresh Planner recovery may not be identical to its old reasoning, but the task should not depend on it staying online.
+A Planner can be a long-lived session for a related workstream. Strategic context (architecture, project constraints, long-term preferences and prior decisions) is valuable across tasks; detailed implementation tool traces often are not. Distill critical project knowledge into `.swe-loop/env.md`, `.swe-loop/project.md` (kept concise), and `.swe-loop/knowledge/`, and task knowledge into the relevant task workspace. Change Planner when workstreams diverge or context becomes stale. Fresh Planner recovery may not be identical to its old reasoning, but the task should not depend on it staying online.
 
 ## 7. The execution loop
 
@@ -316,7 +284,7 @@ A question can be **local** (one dependent item is blocked; independent authoriz
 
 When the Control Plane plans to follow a task actively, it can authorize a short answer window in the instructions before dispatch. It runs from publication of a blocking question. After saving its checkpoint, the current session can wait once for the remaining time within its budget. Check for a stop request and an applicable written decision before continuing or parking. A supported backend can optionally surface task-file changes at a tool boundary. The session still reads the task files for instructions and authority.
 
-`STOP.md` is a tiny local addition to the disclosed directory pattern. Its content is for humans and agents, not the shell. Reasons include claimed completion awaiting review, global blocker, insufficient authority or human pause. Include evidence and the requested next action. The launcher uses the file’s existence **before starting the next session** to gate launches and records its presence alongside a nonzero child exit. A file created during a session does not kill it. The protocol asks the agent to respect a stop at safe checkpoints, but it may not see it immediately. Avoid changing material instructions while the previous process is active; for urgent stopping use OS controls, then inspect partial changes. After the prior loop has exited, only the human/Planner should remove `STOP.md`, and only after handling its reason and authorizing another run. No polling or event-driven wakeup, no automatic spin while parked. If the agent fails to write STOP despite a blocker, it can still waste the remaining budget. This is an acknowledged experimental limitation.
+`STOP.md` is the file-based stop/park convention. Its content is for humans and agents, not the shell. Reasons include claimed completion awaiting review, global blocker, insufficient authority or human pause. Include evidence and the requested next action. The launcher uses the file’s existence **before starting the next session** to gate launches and records its presence alongside a nonzero child exit. A file created during a session does not kill it. The protocol asks the agent to respect a stop at safe checkpoints, but it may not see it immediately. Avoid changing material instructions while the previous process is active; for urgent stopping use OS controls, then inspect partial changes. After the prior loop has exited, only the human/Planner should remove `STOP.md`, and only after handling its reason and authorizing another run. No polling or event-driven wakeup, no automatic spin while parked. If the agent fails to write STOP despite a blocker, it can still waste the remaining budget. This is an acknowledged experimental limitation.
 
 The shell returning success merely says the invocations finished normally or no more were launched. It does not mean tests passed or task accepted. A nonzero child exit stops the batch; inspect working changes and notes before retrying. Interrupted writes and partial changes can survive, so recover from actual code and records, not assumptions. If the batch ran out of budget, review the state before authorizing another one. Count all fresh starts, including interrupted sessions, against the task’s total authorization.
 
@@ -333,8 +301,8 @@ When concurrent writing tasks are needed, the human creates separate Git worktre
 | Finite iteration budget | Python `loop.py` (`for` loop via thin `loop.sh`/`loop.ps1`) | Counts invocations in this batch |
 | Early stop | Launcher tests `STOP.md` at boundaries; hook blocks new shell calls if `STOP.md` appears mid-run | Does not kill an already-running command without timeout/OS control |
 | Per-iteration hard timeout (opt-in) | `SWE_LOOP_ITER_TIMEOUT_S` kills child process tree | Opt-in (`taskkill /T /F` on Windows, `killpg` on POSIX) |
-| External check & stall breaker (opt-in) | `SWE_LOOP_CHECK_CMD` + `SWE_LOOP_MAX_STALL` + `ledger.jsonl` | Mechanical exit/metric check only, no semantic inference |
-| Project-local lifecycle hooks | `.swe-loop/hook.py` (Claude auto-wired; Codex & Copilot project-local init) | Protects `instructions/`/`loop.*`, guards `git push`/`STOP.md`, reminds on state/soft-limit, nudges once on `Stop` for missing `progress/` |
+| External check & stall breaker (opt-in) | `SWE_LOOP_CHECK_CMD` (`SWE_LOOP_CHECK_TIMEOUT_S`, default `300s`) + `SWE_LOOP_MAX_STALL` + `ledger.jsonl` | Mechanical exit/metric check only, no semantic inference |
+| Project-local lifecycle hooks | `.swe-loop/hook.py` (Claude auto-wired; Codex & Copilot project-local init) | Protects `instructions/`, `check.{py,sh,ps1}`, `loop.*`, `hook.py`; guards `git push`/`STOP.md`; reminds on state/soft-limit; nudges once on `Stop` when code/HEAD changed without `progress/` |
 | Process failure | Child exit checks in `loop.py` | No semantic failure detection |
 | Fresh invocation | New external CLI process per iteration | Backend flags/config can change semantics |
 | State recovery | Shared `env.md`/`project.md` + task files + `Check status` | No schema/required-field validator |
@@ -377,8 +345,8 @@ Potential targeted changes if evidence warrants them:
 
 Change one relevant mechanism at a time when possible, measure before/after, and preserve the simplicity of the baseline. Reliable delivery is the prerequisite for scaling; asynchronous communication is the means; human attention is the bottleneck.
 
-## 12. Implementation status and provenance
+## 12. Implementation status
 
-The package implements a task-local `loop.md`, launchers for Bash, PowerShell 7 and Windows PowerShell 5.1, a Planner protocol and documentation. It is an independent implementation inspired by Chen Lequn's disclosed mechanism, not a reproduction of his unpublished implementation. The launcher applies a finite batch budget, the stop/fail convention and any configured launch window. The human/Planner creates workspaces rather than a task-management application. See `README.md` for invocation and smoke-test status. Validate the real CLI, permission behavior, shell environment and task quality locally before allocating substantial budgets.
+The package provides the shared execution protocol (`loop.md`), Python 3.10+ loop engine (`loop.py`) with thin wrappers for Bash, PowerShell 7, and Windows PowerShell 5.1 (`loop.sh`/`loop.ps1`), the unified project-local lifecycle hook (`hook.py`), the Planner protocol (`planner.md`), installers, documentation, and offline smoke/unit tests. The launcher applies a finite batch budget, the stop/fail convention, optional deterministic guardrails, and any configured launch window. The human/Planner creates workspaces rather than a task-management application. See [README.md](README.md) for invocation and test status. Validate the real CLI, permission behavior, shell environment, and task quality locally before allocating substantial budgets.
 
-CLI reference links for local compatibility checks: [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference), [Codex CLI reference](https://developers.openai.com/codex/cli/reference). CLI options may change. Choose a real backend that supports the noninteractive fresh-session contract. The shell protocol has no dependency on these websites at runtime.
+CLI reference links for local compatibility checks: [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference), [Codex CLI reference](https://developers.openai.com/codex/cli/reference). CLI options may change. Choose a real backend that supports the noninteractive fresh-session contract. The harness has no dependency on these websites at runtime.
