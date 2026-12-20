@@ -31,6 +31,7 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
         timeout { "1/$Budget reason=iter_timeout" }
         check_pass { "1/$Budget reason=check_passed" }
         check_stall { "3/$Budget reason=stalled" }
+        check_summary { "3/$Budget reason=stalled" }
         check_stop { "1/$Budget reason=stop_file" }
         check_resume { "$Budget/$Budget reason=budget" }
         trace { "$Budget/$Budget reason=budget" }
@@ -126,7 +127,7 @@ foreach ($name in 'SWE_LOOP_BASH_EXE','SWE_LOOP_BUDGET','SWE_LOOP_CHECK_CMD','SW
 }
 $expectedHead = "Task workspace: $task`nShared workspace: $shared"
 if (!$promptText.StartsWith($expectedHead)) { exit 9 }
-if ($mode -in 'check_stall','check_resume') {
+if ($mode -in 'check_stall','check_resume','check_summary') {
     [IO.File]::AppendAllText("$task/seen-prompts.txt", ($promptText -split "`n")[2] + "`n")
 }
 if ($mode -eq 'trace') {
@@ -252,6 +253,41 @@ Write-Output "SWE_LOOP_METRIC=15/15"
             throw 'Expected STOP.md written during the check to be preserved'
         }
         Remove-Item -LiteralPath $stop
+
+        $env:SWE_LOOP_MAX_STALL = '1'
+        $env:SWE_LOOP_CHECK_CMD = @'
+if ($env:SWE_LOOP_ITER -eq '1') {
+    Write-Output 'unverified=442'
+} else {
+    Write-Output 'SWE_LOOP_METRIC=unverified=551'
+}
+if ($env:SWE_LOOP_ITER -eq '3') {
+    Write-Output 'SWE_LOOP_CHECK_SUMMARY=Product inventory still lacks evidence.'
+} else {
+    Write-Output 'SWE_LOOP_CHECK_SUMMARY=Full acceptance failed. Product coverage is incomplete.'
+}
+exit 1
+'@
+        Test-Invocation check_summary 4 0 22
+        $seen = @(Get-Content -LiteralPath "$task/seen-prompts.txt" -Tail 2)
+        $expected = 'Check status: last_exit=1 summary=Full acceptance failed. Product coverage is incomplete.'
+        if ($seen.Count -ne 2 -or $seen[0] -cne $expected -or $seen[1] -cne $expected) {
+            throw "Unexpected Check status during summary test: $($seen -join ' | ')"
+        }
+        $checkEntries = @(Get-Content -LiteralPath $ledger -Tail 3 | ForEach-Object { $_ | ConvertFrom-Json })
+        if ($checkEntries[0].check_metric -cne 'unverified=442' -or
+            $checkEntries[1].check_metric -cne 'unverified=551' -or
+            $checkEntries[2].check_metric -cne 'unverified=551' -or
+            $checkEntries[2].check_summary -cne 'Product inventory still lacks evidence.') {
+            throw 'Expected separate stall metrics and prompt summaries in the ledger'
+        }
+        Remove-Item -LiteralPath $stop
+        $env:SWE_LOOP_CHECK_CMD = 'exit 1'
+        Test-Invocation check_resume 1 0 23
+        $lastSeen = Get-Content -LiteralPath "$task/seen-prompts.txt" -Tail 1
+        if ($lastSeen -cne 'Check status: last_exit=1 summary=Product inventory still lacks evidence.') {
+            throw "Expected previous failed summary on restart, received '$lastSeen'"
+        }
     } finally {
         $env:SWE_LOOP_CHECK_CMD = $savedCheck
         $env:SWE_LOOP_MAX_STALL = $savedStall

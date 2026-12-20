@@ -235,6 +235,33 @@ check_launcher() {
     [[ $(tail -n 2 "$TASK/seen-prompts.txt") == $'Check status: last_exit=1 metric=3/6\nCheck status: last_exit=0 metric=passing' ]]
     echo "PASS $name: restart restores the failed check and an in-batch pass replaces it"
 
+    MODE=check_stall SWE_LOOP_MAX_STALL=1 SWE_LOOP_CHECK_CMD='
+        if (( SWE_LOOP_ITER == 1 )); then
+            echo "unverified=442"
+        else
+            echo "SWE_LOOP_METRIC=unverified=551"
+        fi
+        if (( SWE_LOOP_ITER == 3 )); then
+            echo "SWE_LOOP_CHECK_SUMMARY=Product inventory still lacks evidence."
+        else
+            echo "SWE_LOOP_CHECK_SUMMARY=Full acceptance failed. Product coverage is incomplete."
+        fi
+        exit 1
+    ' "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
+    check_report 3 4 stalled 0
+    grep -Fxq '[swe-loop] check invocation=1/4 exit=1 metric=unverified=442' "$base/report"
+    [[ $(grep -c '^\[swe-loop\] warning=repeated_check_failure ' "$base/report") -eq 1 ]]
+    grep -Fxq '[swe-loop] warning=repeated_check_failure invocation=3/4 exit=1 metric=unverified=551' "$base/report"
+    [[ $(tail -n 2 "$TASK/seen-prompts.txt" | sort -u) == 'Check status: last_exit=1 summary=Full acceptance failed. Product coverage is incomplete.' ]]
+    tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_metric": "unverified=551"'
+    tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_summary": "Product inventory still lacks evidence."'
+    rm "$TASK/STOP.md"
+    MODE=check_stall SWE_LOOP_CHECK_CMD='exit 1' \
+        "${launcher[@]}" "$TASK_NAME" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
+    check_report 1 1 budget 0
+    [[ $(tail -n 1 "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 summary=Product inventory still lacks evidence.' ]]
+    echo "PASS $name: the prompt summary survives restart and the metric controls stalling"
+
     local limit call
     mkdir "$base/first-batch"
     for limit in 5 10; do

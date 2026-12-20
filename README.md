@@ -124,7 +124,7 @@ Omit model and effort for defaults, or pass `-` in the model position to specify
 
 | Variable | Set by | Effect |
 | --- | --- | --- |
-| `SWE_LOOP_CHECK_CMD` | User / Planner | External acceptance command run from `<checkout>` after each `exit 0` invocation (even when `STOP.md` exists, without overwriting `STOP.md`). Records `SWE_LOOP_METRIC=...` (or last line) in `ledger.jsonl` and uses the latest result for the next `Check status:`. A restarted batch carries forward the last result if it failed. |
+| `SWE_LOOP_CHECK_CMD` | User / Planner | External acceptance command run from `<checkout>` after each `exit 0` invocation (including when preserving an existing `STOP.md`). Records the check verdict and metric in `ledger.jsonl` and supplies `Check status:` to the next invocation. A restarted batch carries forward the last result if it failed. |
 | `SWE_LOOP_CHECK_TIMEOUT_S` | User / Planner | Positive seconds (default `300`). Hard wall-clock timeout for `SWE_LOOP_CHECK_CMD`; kills the check process tree and records `exit=124`, `metric=check_timeout(Ns)`. |
 | `SWE_LOOP_STOP_ON_CHECK_PASS` | User / Planner | `1` (default) writes `STOP.md` and exits `reason=check_passed` when check exits `0`. Set `0` to continue. |
 | `SWE_LOOP_MAX_STALL` | User / Planner | Positive integer. Writes `STOP.md` (`reason=stalled`) after this many consecutive repeats of an identical failing `(exit, metric)` following its first occurrence. |
@@ -136,6 +136,8 @@ Omit model and effort for defaults, or pass `-` in the model position to specify
 | `SWE_LOOP_ALLOW_GIT_PUSH` | User / Planner | Set `1` to allow `git push`/`merge`/`reset --hard` through `hook.py`. |
 
 `N` bounds launches in the current batch. The runner reports `i/N` on stderr for operators, and `ledger.jsonl` records the batch-local invocation index. The execution agent receives the task protocol and check feedback. Runner-only settings stay in the launcher. The external check receives the task and session context and the batch-local `SWE_LOOP_ITER`. To name check logs, use `SWE_LOOP_SESSION_STARTED` as a timestamp and create a unique file, for example with `mktemp`. The timestamp has one-second resolution.
+
+An external check can print two single-line fields. `SWE_LOOP_METRIC=...` supplies the recorded metric for diagnostics and repeated-failure comparison. The fallback is the last non-empty output line outside the summary. `SWE_LOOP_CHECK_SUMMARY=...` optionally supplies the next prompt's `Check status:` and is stored separately as `check_summary`. Without a summary, the prompt uses the metric. Keep the summary focused on the overall verdict and what remains, such as “Full acceptance failed. Product coverage is incomplete. Baseline regressions passed.”
 
 A repeated failing check within a continuing batch emits `warning=repeated_check_failure` on stderr. Both warnings are operator signals. A short session can deliver a complete change, and a repeated check result can coexist with useful edits or new evidence. Compare the checkout, checkpoints, and check results before steering. The configured stop rules control whether the batch pauses.
 

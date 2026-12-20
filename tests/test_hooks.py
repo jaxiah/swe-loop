@@ -285,10 +285,11 @@ class UnifiedHookTests(unittest.TestCase):
     def test_run_check_timeout_kills_hanging_command(self) -> None:
         hang_cmd = f'"{sys.executable}" -c "import time; time.sleep(30)"'
         t0 = time.monotonic()
-        code, metric = loop.run_check(hang_cmd, self.checkout, os.environ.copy(), timeout_s=1)
+        result = loop.run_check(hang_cmd, self.checkout, os.environ.copy(), timeout_s=1)
         elapsed = time.monotonic() - t0
-        self.assertEqual(code, 124)
-        self.assertEqual(metric, "check_timeout(1s)")
+        self.assertEqual(result.exit_code, 124)
+        self.assertEqual(result.metric, "check_timeout(1s)")
+        self.assertEqual(result.summary, "")
         self.assertLess(elapsed, 10.0)
 
 

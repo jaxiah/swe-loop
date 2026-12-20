@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 
 
 USAGE = (
@@ -174,12 +175,18 @@ def kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
         pass
 
 
+class CheckResult(NamedTuple):
+    exit_code: int
+    metric: str
+    summary: str = ""
+
+
 def run_check(
     check_cmd: str,
     checkout: Path,
     env: dict[str, str],
     timeout_s: int = DEFAULT_CHECK_TIMEOUT_S,
-) -> tuple[int, str]:
+) -> CheckResult:
     ps_engine = os.environ.get("SWE_LOOP_PS_ENGINE")
     bash_exe = os.environ.get("SWE_LOOP_BASH_EXE")
     if ps_engine:
@@ -210,20 +217,24 @@ def run_check(
                 proc.stdout.close()
             except OSError:
                 pass
-        return 124, f"check_timeout({timeout_s}s)"
+        return CheckResult(124, f"check_timeout({timeout_s}s)")
 
     output = (stdout_bytes or b"").decode("utf-8", errors="replace")
     metric = ""
+    summary = ""
     last_nonempty = ""
     for line in output.splitlines():
         trimmed = line.strip()
         if trimmed:
-            last_nonempty = trimmed
-            if trimmed.startswith("SWE_LOOP_METRIC="):
-                metric = trimmed[len("SWE_LOOP_METRIC="):].strip()
+            if trimmed.startswith("SWE_LOOP_CHECK_SUMMARY="):
+                summary = trimmed[len("SWE_LOOP_CHECK_SUMMARY="):].strip()
+            else:
+                last_nonempty = trimmed
+                if trimmed.startswith("SWE_LOOP_METRIC="):
+                    metric = trimmed[len("SWE_LOOP_METRIC="):].strip()
     if not metric:
         metric = last_nonempty
-    return proc.returncode, metric[:200]
+    return CheckResult(proc.returncode, metric[:200], summary[:200])
 
 
 def make_claude_hook_settings(hook_py: Path) -> Path:
@@ -254,8 +265,8 @@ def write_ledger(ledger_path: Path, entry: dict[str, object]) -> None:
         stream.flush()
 
 
-def read_last_check(ledger_path: Path) -> tuple[int, str] | None:
-    last_check: tuple[int, str] | None = None
+def read_last_check(ledger_path: Path) -> CheckResult | None:
+    last_check: CheckResult | None = None
     try:
         with ledger_path.open(encoding="utf-8", errors="replace") as stream:
             for line in stream:
@@ -267,8 +278,9 @@ def read_last_check(ledger_path: Path) -> tuple[int, str] | None:
                     continue
                 exit_code = entry.get("check_exit")
                 metric = entry.get("check_metric")
+                summary = entry.get("check_summary")
                 if type(exit_code) is int and isinstance(metric, str):
-                    last_check = (exit_code, metric)
+                    last_check = CheckResult(exit_code, metric, summary if isinstance(summary, str) else "")
     except FileNotFoundError:
         pass
     return last_check
@@ -385,7 +397,7 @@ def main() -> int:
 
     stop_file = task / "STOP.md"
     ledger_path = task / "ledger.jsonl"
-    last_check: tuple[int, str] | None = None
+    last_check: CheckResult | None = None
     previous_failure: tuple[int, str] | None = None
     stall_count = 0
 
@@ -397,7 +409,7 @@ def main() -> int:
             if i == 1 and check_cmd:
                 recorded_check = read_last_check(ledger_path)
                 # A reopened task may have new instructions or checks since it passed.
-                if recorded_check is not None and recorded_check[0] != 0:
+                if recorded_check is not None and recorded_check.exit_code != 0:
                     last_check = recorded_check
 
             protocol = task / "loop.md" if (task / "loop.md").is_file() else shared_dir / "loop.md"
@@ -408,8 +420,8 @@ def main() -> int:
 
             header_lines = [f"Task workspace: {task}", f"Shared workspace: {shared_dir}"]
             if last_check is not None:
-                last_exit, last_metric = last_check
-                header_lines.append(f"Check status: last_exit={last_exit} metric={last_metric}")
+                detail = f"summary={last_check.summary}" if last_check.summary else f"metric={last_check.metric}"
+                header_lines.append(f"Check status: last_exit={last_check.exit_code} {detail}")
             prompt_text = "\n".join(header_lines) + "\n\n" + protocol_text
 
             now = int(time.time())
@@ -503,11 +515,13 @@ def main() -> int:
             if check_cmd:
                 check_env = dict(session_env, SWE_LOOP_ITER=str(i))
                 check_env.pop("SWE_LOOP_JOURNAL_DIR", None)
-                check_exit, metric = run_check(check_cmd, checkout, check_env, timeout_s=check_timeout)
-                last_check = (check_exit, metric)
+                last_check = run_check(check_cmd, checkout, check_env, timeout_s=check_timeout)
+                check_exit, metric, summary = last_check
                 eprint(f"[swe-loop] check invocation={i}/{budget} exit={check_exit} metric={metric}")
                 entry["check_exit"] = check_exit
                 entry["check_metric"] = metric
+                if summary:
+                    entry["check_summary"] = summary
                 stop_present = stop_present or stop_file.exists()
                 entry["stop_file"] = stop_present
 
@@ -538,7 +552,8 @@ def main() -> int:
                         return 0
                     write_ledger(ledger_path, entry)
                 else:
-                    if last_check == previous_failure:
+                    failure = (check_exit, metric)
+                    if failure == previous_failure:
                         stall_count += 1
                         eprint(
                             f"[swe-loop] warning=repeated_check_failure invocation={i}/{budget} "
@@ -546,7 +561,7 @@ def main() -> int:
                         )
                     else:
                         stall_count = 0
-                    previous_failure = last_check
+                    previous_failure = failure
                     if max_stall and stall_count >= max_stall:
                         stop_file.write_text(
                             "# Stopped by swe-loop: stalled\n\n"
