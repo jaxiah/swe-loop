@@ -124,7 +124,7 @@ Omit model and effort for defaults, or pass `-` in the model position to specify
 
 | Variable | Set by | Effect |
 | --- | --- | --- |
-| `SWE_LOOP_CHECK_CMD` | User / Planner | External acceptance command run from `<checkout>` after each `exit 0` invocation (even when `STOP.md` exists, without overwriting `STOP.md`). Captures `SWE_LOOP_METRIC=...` (or last line) into `ledger.jsonl` and injects `Check status:` into the next prompt. |
+| `SWE_LOOP_CHECK_CMD` | User / Planner | External acceptance command run from `<checkout>` after each `exit 0` invocation (even when `STOP.md` exists, without overwriting `STOP.md`). Records `SWE_LOOP_METRIC=...` (or last line) in `ledger.jsonl` and uses the latest result for the next `Check status:`, including on restart. |
 | `SWE_LOOP_CHECK_TIMEOUT_S` | User / Planner | Positive seconds (default `300`). Hard wall-clock timeout for `SWE_LOOP_CHECK_CMD`; kills the check process tree and records `exit=124`, `metric=check_timeout(Ns)`. |
 | `SWE_LOOP_STOP_ON_CHECK_PASS` | User / Planner | `1` (default) writes `STOP.md` and exits `reason=check_passed` when check exits `0`. Set `0` to continue. |
 | `SWE_LOOP_MAX_STALL` | User / Planner | Positive integer. Writes `STOP.md` (`reason=stalled`) after this many consecutive failing checks with identical `(exit, metric)`. |
@@ -134,7 +134,9 @@ Omit model and effort for defaults, or pass `-` in the model position to specify
 | `SWE_LOOP_DISABLE_HOOKS` | User / Planner | Set `1` to disable automatic `--settings` wiring for Claude Code. |
 | `SWE_LOOP_ALLOW_GIT_PUSH` | User / Planner | Set `1` to allow `git push`/`merge`/`reset --hard` through `hook.py`. |
 
-`loop.py` also injects `SWE_LOOP_TASK_DIR`, `SWE_LOOP_SHARED_DIR`, `SWE_LOOP_SESSION_STARTED`, `SWE_LOOP_ITER`, `SWE_LOOP_BUDGET`, and `SWE_LOOP_JOURNAL_DIR` into each execution subprocess so `.swe-loop/hook.py` activates strictly for `swe-loop` runs and stays silent in ordinary interactive sessions. See [docs/hooks.md](docs/hooks.md) for Claude, Codex, and Copilot setup.
+`N` bounds launches in the current batch. The execution agent receives the task protocol and latest check result. The external check alone receives the batch-local `SWE_LOOP_ITER` for uses such as naming its own log.
+
+`loop.py` injects `SWE_LOOP_TASK_DIR`, `SWE_LOOP_SHARED_DIR`, `SWE_LOOP_SESSION_STARTED`, and `SWE_LOOP_JOURNAL_DIR` into execution subprocesses to activate `.swe-loop/hook.py` during runs. See [docs/hooks.md](docs/hooks.md) for Claude, Codex, and Copilot setup.
 
 ## Tests
 

@@ -21,28 +21,28 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
     $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -ne $Code) { throw "Unexpected exit $LASTEXITCODE for $Mode. $output" }
     $report = switch ($Mode) {
-        budget { '3/3 reason=budget' }
-        preexisting { '0/4 reason=stop_file' }
-        stop { "1/$Budget reason=stop_file" }
-        failure { '1/4 reason=backend_error' }
-        stop_and_fail { '1/4 reason=backend_error' }
-        early { '0/4 reason=before_window' }
-        expired { '0/4 reason=window_closed' }
-        timeout { '1/4 reason=iter_timeout' }
-        check_pass { '1/4 reason=check_passed' }
-        check_stall { '3/5 reason=stalled' }
+        budget { '3 reason=budget' }
+        preexisting { '0 reason=stop_file' }
+        stop { '1 reason=stop_file' }
+        failure { '1 reason=backend_error' }
+        stop_and_fail { '1 reason=backend_error' }
+        early { '0 reason=before_window' }
+        expired { '0 reason=window_closed' }
+        timeout { '1 reason=iter_timeout' }
+        check_pass { '1 reason=check_passed' }
+        check_stall { '3 reason=stalled' }
     }
     if ($report -and "[swe-loop] batch used=$report" -notin [string[]]$output) {
         throw "Unexpected report for $Mode. $output"
     }
     if ($Mode -in 'budget','stop','failure','stop_and_fail','timeout' -and
-        -not ($output -match "result invocation=1/$Budget exit=$Code elapsed_s=[0-9]+$")) {
+        -not ($output -match "result exit=$Code elapsed_s=[0-9]+$")) {
         throw "Missing child result for $Mode"
     }
     if ($Mode -eq 'stop_and_fail' -and '[swe-loop] stop_file present_after_backend_error=true' -notin [string[]]$output) {
         throw 'Missing STOP observation'
     }
-    if ($Mode -eq 'budget' -and -not ($output -match 'invocation 1/3 started_epoch=[0-9]+$')) {
+    if ($Mode -eq 'budget' -and -not ($output -match 'invocation started_epoch=[0-9]+$')) {
         throw 'Missing invocation timestamp'
     }
     $ids = if (Test-Path -LiteralPath $calls) { @(Get-Content -LiteralPath $calls) } else { @() }
@@ -103,6 +103,7 @@ $ErrorActionPreference = 'Stop'
 $checkout, $shared, $task, $mode, $option, $model, $promptText = $args
 if ($args.Count -ne 7 -or $PWD.Path -ne $checkout -or $option -ne '--model' -or $model -ne 'model with spaces') { exit 8 }
 if ($env:SWE_LOOP_TASK_DIR -ne $task -or $env:SWE_LOOP_SHARED_DIR -ne $shared -or !$env:SWE_LOOP_SESSION_STARTED) { exit 11 }
+if (Test-Path -LiteralPath Env:SWE_LOOP_ITER,Env:SWE_LOOP_BUDGET,Env:SWE_LOOP_RAW_ARGS | Where-Object { $_ }) { exit 12 }
 $expectedHead = "Task workspace: $task`nShared workspace: $shared"
 if (!$promptText.StartsWith($expectedHead)) { exit 9 }
 if ($mode -eq 'check_stall') {
@@ -182,8 +183,9 @@ if ($mode -in 'failure','stop_and_fail') { exit 7 }
             throw 'Expected stalled STOP.md'
         }
         $seen = @(Get-Content -LiteralPath "$task/seen-prompts.txt")
-        if ($seen[1] -notlike 'Check status: last_exit=1 metric=13/15 stall=0/2' -or
-            $seen[2] -notlike 'Check status: last_exit=1 metric=13/15 stall=1/2') {
+        if ($seen[0] -cne 'Check status: last_exit=0 metric=15/15' -or
+            $seen[1] -cne 'Check status: last_exit=1 metric=13/15' -or
+            $seen[2] -cne 'Check status: last_exit=1 metric=13/15') {
             throw "Unexpected Check status header: $($seen -join ' | ')"
         }
         Remove-Item -LiteralPath $stop

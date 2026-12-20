@@ -16,6 +16,7 @@ set -eu
 [[ "$PWD" -ef "$CHECKOUT" ]]
 [[ $# == 3 && $1 == --model && $2 == 'model with spaces' ]]
 [[ -n "${SWE_LOOP_TASK_DIR:-}" && -n "${SWE_LOOP_SHARED_DIR:-}" && -n "${SWE_LOOP_SESSION_STARTED:-}" ]]
+[[ -z "${SWE_LOOP_ITER+x}${SWE_LOOP_BUDGET+x}${SWE_LOOP_RAW_ARGS+x}" ]]
 [[ "$3" == "Task workspace: "*$'\n'"Shared workspace: "*$'\n'* ]]
 [[ "$3" == *'protocol marker'* ]]
 if [[ "${MODE:-normal}" == check_stall ]]; then
@@ -23,6 +24,9 @@ if [[ "${MODE:-normal}" == check_stall ]]; then
 fi
 printf '%s\n' "$$" >> "$TASK/calls"
 case "${MODE:-normal}" in
+    trace)
+        call=$(wc -l < "$TASK/calls")
+        printf '%s' "$3" > "$TASK/prompt-$((call))" ;;
     stop) printf 'Human decision needed\n' > "$TASK/STOP.md" ;;
     fail) exit 7 ;;
     stop_and_fail) printf 'Pause\n' > "$TASK/STOP.md"; exit 7 ;;
@@ -49,10 +53,10 @@ done
 cd "$base/elsewhere"
 
 check_report() {
-    local used=$1 budget=$2 reason=$3 code=$4
-    grep -Fxq "[swe-loop] batch used=$used/$budget reason=$reason" "$base/report"
+    local used=$1 reason=$2 code=$3
+    grep -Fxq "[swe-loop] batch used=$used reason=$reason" "$base/report"
     local count
-    count=$(grep -Ec "^\[swe-loop\] result invocation=[0-9]+/$budget exit=$code elapsed_s=[0-9]+$" "$base/report" || true)
+    count=$(grep -Ec "^\[swe-loop\] result exit=$code elapsed_s=[0-9]+$" "$base/report" || true)
     [[ "$count" -eq "$used" ]]
 }
 
@@ -97,22 +101,22 @@ check_launcher() {
     unset MODE || true
     rm -f "$TASK/calls" "$TASK/STOP.md" "$TASK/ledger.jsonl" "$TASK/seen-prompts.txt"
     "${launcher[@]}" "$TASK_NAME" 3 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 3 3 budget 0
+    check_report 3 budget 0
     [[ $(wc -l < "$TASK/calls") -eq 3 ]]
     [[ $(sort -u "$TASK/calls" | wc -l) -eq 3 ]]
     [[ $(wc -l < "$TASK/ledger.jsonl") -eq 3 ]]
     echo "PASS $name: budget, fresh process, cwd, shared prompt, ledger, argv"
     "${launcher[@]}" "$TASK" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 1 budget 0
+    check_report 1 budget 0
     [[ $(wc -l < "$TASK/calls") -eq 4 ]]
     touch "$TASK/STOP.md"
     "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 0 4 stop_file 0
+    check_report 0 stop_file 0
     [[ $(wc -l < "$TASK/calls") -eq 4 ]]
     echo "PASS $name: pre-existing STOP prevents launch"
     rm "$TASK/STOP.md"
     MODE=stop "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 4 stop_file 0
+    check_report 1 stop_file 0
     [[ $(wc -l < "$TASK/calls") -eq 5 && -f "$TASK/STOP.md" ]]
     echo "PASS $name: agent-created STOP prevents subsequent invocation"
     rm "$TASK/STOP.md"
@@ -122,7 +126,7 @@ check_launcher() {
     if MODE=fail "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"; then
         echo 'FAIL: child failure should stop the loop' >&2; exit 1
     fi
-    check_report 1 4 backend_error 7
+    check_report 1 backend_error 7
     [[ $(wc -l < "$TASK/calls") -eq 8 ]]
     echo "PASS $name: failed child does not launch another session"
     if "${launcher[@]}" "$TASK_NAME" 0 bash "$base/mock.sh" --model 'model with spaces' 2>/dev/null; then
@@ -135,7 +139,7 @@ check_launcher() {
     echo "PASS $name: reject zero budget and missing task"
     printf 'local override protocol marker\n' > "$TASK/loop.md"
     "${launcher[@]}" "$TASK_NAME" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 1 budget 0
+    check_report 1 budget 0
     rm "$TASK/loop.md"
     echo "PASS $name: task-local loop.md override"
     mv "$SHARED/loop.md" "$SHARED/loop.saved"
@@ -146,27 +150,27 @@ check_launcher() {
     [[ $(wc -l < "$TASK/calls") -eq 9 ]]
     echo "PASS $name: missing protocol does not invoke backend"
     MODE=stop "${launcher[@]}" "$TASK_NAME" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 1 stop_file 0
+    check_report 1 stop_file 0
     echo "PASS $name: STOP on last call and batch reporting"
     rm -f "$TASK/calls" "$TASK/STOP.md"
     SWE_LOOP_NOT_BEFORE=9999999999 "${launcher[@]}" "$TASK_NAME" 3 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 0 3 before_window 0
+    check_report 0 before_window 0
     SWE_LOOP_DEADLINE=1 "${launcher[@]}" "$TASK_NAME" 3 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 0 3 window_closed 0
+    check_report 0 window_closed 0
     if SWE_LOOP_NOT_BEFORE=2 SWE_LOOP_DEADLINE=2 "${launcher[@]}" "$TASK_NAME" 3 bash "$base/mock.sh" --model 'model with spaces' 2>/dev/null; then
         echo 'FAIL: invalid launch window accepted' >&2; exit 1
     fi
     [[ ! -e "$TASK/calls" ]]
     MODE=wait_for_deadline SWE_LOOP_DEADLINE=$(( $(date +%s) + 8 )) \
         "${launcher[@]}" "$TASK_NAME" 3 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 3 window_closed 0
-    grep -Eq '^\[swe-loop\] invocation 1/3 started_epoch=[0-9]+$' "$base/report"
+    check_report 1 window_closed 0
+    grep -Eq '^\[swe-loop\] invocation started_epoch=[0-9]+$' "$base/report"
     [[ $(wc -l < "$TASK/calls") -eq 1 ]]
     echo "PASS $name: launch window checked again after a child returns"
     local code=0
     MODE=stop_and_fail "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report" || code=$?
     [[ "$code" -eq 7 && $(wc -l < "$TASK/calls") -eq 2 ]]
-    check_report 1 4 backend_error 7
+    check_report 1 backend_error 7
     grep -Fxq '[swe-loop] stop_file present_after_backend_error=true' "$base/report"
     rm "$TASK/STOP.md"
     echo "PASS $name: STOP and backend failure are both reported"
@@ -174,31 +178,63 @@ check_launcher() {
     MODE=timeout SWE_LOOP_ITER_TIMEOUT_S=2 \
         "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report" || code=$?
     [[ "$code" -eq 124 ]]
-    check_report 1 4 iter_timeout 124
+    check_report 1 iter_timeout 124
     echo "PASS $name: per-iteration timeout"
     SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=15/15"; exit 0' \
         "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 4 check_passed 0
+    check_report 1 check_passed 0
     grep -Fq 'check_passed' "$TASK/STOP.md"
     rm "$TASK/STOP.md"
     echo "PASS $name: check_passed auto-stop"
     MODE=check_stall SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=13/15"; exit 1' SWE_LOOP_MAX_STALL=2 \
         "${launcher[@]}" "$TASK_NAME" 5 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 3 5 stalled 0
+    check_report 3 stalled 0
     grep -Fq 'stalled' "$TASK/STOP.md"
-    [[ $(sed -n '2p' "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 metric=13/15 stall=0/2' ]]
-    [[ $(sed -n '3p' "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 metric=13/15 stall=1/2' ]]
+    [[ $(sed -n '1p' "$TASK/seen-prompts.txt") == 'Check status: last_exit=0 metric=15/15' ]]
+    [[ $(sed -n '2p' "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 metric=13/15' ]]
+    [[ $(sed -n '3p' "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 metric=13/15' ]]
     rm "$TASK/STOP.md"
-    echo "PASS $name: stall breaker and Check status prompt injection"
+    echo "PASS $name: stall breaker and Check status across batches"
     # Agent-written STOP.md still runs SWE_LOOP_CHECK_CMD and records verdict in ledger.jsonl
     MODE=stop SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=3/6"; exit 1' \
         "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 4 stop_file 0
+    check_report 1 stop_file 0
     tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_exit": 1'
     tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_metric": "3/6"'
     grep -Fxq 'Human decision needed' "$TASK/STOP.md"
     rm "$TASK/STOP.md"
     echo "PASS $name: check verdict still recorded when agent writes STOP.md"
+
+    local limit call
+    mkdir "$base/first-batch"
+    for limit in 5 10; do
+        rm -f "$TASK/calls" "$TASK/ledger.jsonl"
+        MODE=trace SWE_LOOP_ITER=99 SWE_LOOP_BUDGET="$limit" \
+            SWE_LOOP_CHECK_CMD='test -z "${SWE_LOOP_BUDGET+x}" || exit 7; echo "SWE_LOOP_METRIC=checked-${SWE_LOOP_ITER:?}"; exit 1' \
+            "${launcher[@]}" "$TASK_NAME" "$limit" bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
+        check_report "$limit" budget 0
+        [[ $(wc -l < "$TASK/calls") -eq "$limit" ]]
+        grep -Fq 'Check status: last_exit=1 metric=checked-4' "$TASK/prompt-5"
+        if grep -Eq '"(budget|invocation)"' "$TASK/ledger.jsonl"; then
+            echo 'FAIL: budget or invocation index leaked into the ledger' >&2; exit 1
+        fi
+        for call in 1 2 3 4 5; do
+            if [[ $limit == 5 ]]; then
+                cp "$TASK/prompt-$call" "$base/first-batch/"
+            else
+                cmp "$base/first-batch/prompt-$call" "$TASK/prompt-$call"
+            fi
+        done
+    done
+    for limit in 5 10; do
+        rm -f "$TASK/calls" "$TASK/ledger.jsonl"
+        SWE_LOOP_CHECK_CMD='test "$SWE_LOOP_ITER" -eq 3' \
+            "${launcher[@]}" "$TASK_NAME" "$limit" bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
+        check_report 3 check_passed 0
+        rm "$TASK/STOP.md"
+    done
+    echo "PASS $name: budgets 5 and 10 give identical first five prompts and both stop on success at three"
+
     check_adapters "${launcher[@]}"
     echo "PASS $name: agent shorthand, prefixed commands, native args, copilot --yolo guard, and auto Claude hook wiring"
 }
@@ -220,7 +256,7 @@ if ($workspace -notmatch '^[A-Za-z]:[/\\]' -or
 }
 MOCK_NATIVE
         bash "$SHARED/loop.sh" "$TASK_NAME" 1 "$windows_shell" -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -m -- "$base/mock-native.ps1")" 2>"$base/report"
-        check_report 1 1 budget 0
+        check_report 1 budget 0
         echo 'PASS Bash: native backend can open the prompt workspace'
         printf '%s\n' '@echo off' 'set "SWE_TEST_BATCH_ARGS=%*"' \
             "$windows_shell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0mock-batch.ps1\"" > "$base/team-codex.cmd"
@@ -231,7 +267,7 @@ if ($promptText -notlike 'Task workspace: *Shared workspace: *shared protocol ma
 MOCK_BATCH_NATIVE
         batch=$(cygpath -m -- "$base/team-codex.cmd")
         bash "$SHARED/loop.sh" "$TASK_NAME" 1 "$batch" - high 2>"$base/report"
-        check_report 1 1 budget 0
+        check_report 1 budget 0
         echo 'PASS Bash: Windows batch wrapper receives its prompt on stdin'
     fi
 fi

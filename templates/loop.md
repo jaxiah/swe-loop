@@ -6,11 +6,11 @@ You are a fresh coding-agent session working on one task. The prompt supplies `T
 
 - Read `env.md` and `project.md` inside `Shared workspace` if present for machine setup, build/test commands, and project invariants (and follow links into `knowledge/` only for subsystems this task touches). Task files in `instructions/` override shared files on any conflict.
 - Read all human instructions in `instructions/` before choosing work. Respect explicit supersession and question references; if instructions are missing or contradictory, ask rather than invent a goal.
-- Inspect any `Check status` block in the prompt (or `ledger.jsonl`), open `questions/`, relevant `notes/`, and the latest `progress/` checkpoint, then inspect the real codebase and environment. Do not replay stale history unnecessarily.
+- Inspect any `Check status` block in the prompt, open `questions/`, relevant `notes/`, and the latest `progress/` checkpoint, then inspect the real codebase and environment. Do not replay stale history unnecessarily.
 
 ## 2. Work toward convergence
 
-- **Delivery tasks (default):** Work continuously inside this session until you move at least one failing acceptance criterion (`AC`) from FAIL to PASS, complete the milestone, or hit a real blocker or time/context boundary. Do not exit early after a tiny micro-edit while context is healthy and failing ACs remain.
+- **Delivery tasks (default)** Work continuously toward the whole milestone. When an acceptance criterion (`AC`) turns green, record the evidence and continue in the same session. Yield when the milestone is ready for verification, when a real blocker prevents useful work, or when approaching a time or context limit.
 - **Exploration / optimization tasks:** Run bounded experiments against the reproducible baseline and stated hypotheses. A negative finding with reproducible evidence counts as progress.
 - **Verification discipline:**
   - Use the task's `Fast loop` command for rapid edit-test cycles. Avoid repeatedly running slow full regression suites mid-session; run the full acceptance check before claiming milestone completion (or let the launcher's check step run it at session end if configured).
