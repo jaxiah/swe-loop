@@ -187,17 +187,28 @@ check_launcher() {
     [[ "$code" -eq 124 ]]
     check_report 1 4 iter_timeout 124
     echo "PASS $name: per-iteration timeout"
-    MODE=check_pass SWE_LOOP_EARLY_EXIT_WARN_S=300 \
-        SWE_LOOP_CHECK_CMD='test -f product.txt && test -z "${SWE_LOOP_EARLY_EXIT_WARN_S+x}" || exit 7; echo "SWE_LOOP_METRIC=15/15"' \
+    MODE=check_pass SWE_LOOP_EARLY_EXIT_WARN_S=300 SWE_LOOP_MAX_STALL=2 SWE_LOOP_ITER_TIMEOUT_S=60 \
+        SWE_LOOP_CHECK_CMD='
+            test -f product.txt || exit 6
+            for name in SWE_LOOP_EARLY_EXIT_WARN_S SWE_LOOP_MAX_STALL SWE_LOOP_ITER_TIMEOUT_S \
+                SWE_LOOP_CHECK_CMD SWE_LOOP_BASH_EXE SWE_LOOP_JOURNAL_DIR; do
+                test -z "${!name+x}" || exit 7
+            done
+            test "$SWE_LOOP_ITER" -eq 1 && test -n "$SWE_LOOP_SESSION_STARTED" || exit 8
+            echo "SWE_LOOP_METRIC=15/15"
+        ' \
         "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 1 4 check_passed 0
-    grep -Eq '^\[swe-loop\] warning=short_session invocation=1/4 exit=0 elapsed_s=[0-9]+ warn_below_s=300$' "$base/report"
+    [[ $(grep -cF 'warning=short_session' "$base/report" || true) -eq 0 ]]
     grep -Fq 'check_passed' "$TASK/STOP.md"
     rm "$TASK/STOP.md"
-    echo "PASS $name: a short session with product changes can still pass the check"
-    MODE=check_stall SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=13/15"; exit 1' SWE_LOOP_MAX_STALL=2 \
+    echo "PASS $name: a successful check suppresses the short-session warning"
+    MODE=check_stall SWE_LOOP_EARLY_EXIT_WARN_S=300 \
+        SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=13/15"; exit 1' SWE_LOOP_MAX_STALL=2 \
         "${launcher[@]}" "$TASK_NAME" 5 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 3 5 stalled 0
+    [[ $(grep -c '^\[swe-loop\] warning=short_session ' "$base/report") -eq 3 ]]
+    grep -Eq '^\[swe-loop\] warning=short_session invocation=1/5 exit=0 elapsed_s=[0-9]+ warn_below_s=300$' "$base/report"
     [[ $(grep -c '^\[swe-loop\] warning=repeated_check_failure ' "$base/report") -eq 2 ]]
     grep -Fxq '[swe-loop] warning=repeated_check_failure invocation=2/5 exit=1 metric=13/15' "$base/report"
     grep -Fq 'stalled' "$TASK/STOP.md"
@@ -207,9 +218,10 @@ check_launcher() {
     rm "$TASK/STOP.md"
     echo "PASS $name: stall breaker omits the previous batch's passing Check status"
     # Agent-written STOP.md still runs SWE_LOOP_CHECK_CMD and records verdict in ledger.jsonl
-    MODE=stop SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=3/6"; exit 1' \
+    MODE=stop SWE_LOOP_EARLY_EXIT_WARN_S=300 SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=3/6"; exit 1' \
         "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 1 4 stop_file 0
+    [[ $(grep -cF 'warning=short_session' "$base/report" || true) -eq 0 ]]
     tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_exit": 1'
     tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_metric": "3/6"'
     grep -Fxq 'Human decision needed' "$TASK/STOP.md"
@@ -257,6 +269,19 @@ check_launcher() {
         rm "$TASK/STOP.md"
     done
     echo "PASS $name: budgets 5 and 10 give identical first five prompts and both stop on success at three"
+
+    SWE_LOOP_EARLY_EXIT_WARN_S=300 SWE_LOOP_CHECK_CMD='printf "Controller paused\n" > "$SWE_LOOP_TASK_DIR/STOP.md"; exit 0' \
+        "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
+    check_report 1 4 stop_file 0
+    grep -Fxq 'Controller paused' "$TASK/STOP.md"
+    tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"stop_file": true'
+    [[ $(grep -cF 'warning=short_session' "$base/report" || true) -eq 0 ]]
+    rm "$TASK/STOP.md"
+    SWE_LOOP_EARLY_EXIT_WARN_S=300 SWE_LOOP_CHECK_CMD='' \
+        "${launcher[@]}" "$TASK_NAME" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
+    check_report 1 1 budget 0
+    grep -Fq 'warning=short_session' "$base/report"
+    echo "PASS $name: STOP during a check is preserved and short unchecked sessions still warn"
 
     check_adapters "${launcher[@]}"
     echo "PASS $name: agent shorthand, prefixed commands, native args, copilot --yolo guard, and auto Claude hook wiring"

@@ -31,6 +31,7 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
         timeout { "1/$Budget reason=iter_timeout" }
         check_pass { "1/$Budget reason=check_passed" }
         check_stall { "3/$Budget reason=stalled" }
+        check_stop { "1/$Budget reason=stop_file" }
         check_resume { "$Budget/$Budget reason=budget" }
         trace { "$Budget/$Budget reason=budget" }
         trace_early { "3/$Budget reason=check_passed" }
@@ -48,13 +49,16 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
     if ($Mode -eq 'budget' -and -not ($output -match "invocation 1/$Budget started_epoch=[0-9]+$")) {
         throw 'Missing invocation timestamp'
     }
-    if ($Mode -eq 'check_pass' -and
-        -not ($output -match '^\[swe-loop\] warning=short_session invocation=1/4 exit=0 elapsed_s=[0-9]+ warn_below_s=300$')) {
-        throw 'Missing short-session warning for a passing check'
+    if ($Mode -in 'check_pass','stop','check_stop' -and ($output -match '^\[swe-loop\] warning=short_session ')) {
+        throw "Unexpected short-session warning for $Mode"
     }
-    if ($Mode -eq 'check_stall' -and
-        @($output -match '^\[swe-loop\] warning=repeated_check_failure ').Count -ne 2) {
-        throw 'Expected one warning per repeated failure, including the failure that pauses the batch'
+    if ($Mode -eq 'check_stall') {
+        if (@($output -match '^\[swe-loop\] warning=short_session .* warn_below_s=300$').Count -ne 3) {
+            throw 'Expected one short-session warning per failed check'
+        }
+        if (@($output -match '^\[swe-loop\] warning=repeated_check_failure ').Count -ne 2) {
+            throw 'Expected one warning per repeated failure, including the failure that pauses the batch'
+        }
     }
     $ids = if (Test-Path -LiteralPath $calls) { @(Get-Content -LiteralPath $calls) } else { @() }
     $uniqueCount = @($ids | Sort-Object -Unique).Count
@@ -191,11 +195,19 @@ if ($mode -in 'failure','stop_and_fail') { exit 7 }
     $savedStall = $env:SWE_LOOP_MAX_STALL
     $savedEarlyExitWarn = $env:SWE_LOOP_EARLY_EXIT_WARN_S
     try {
-        $env:SWE_LOOP_CHECK_CMD = 'if (!(Test-Path -LiteralPath product.txt) -or (Test-Path Env:SWE_LOOP_EARLY_EXIT_WARN_S)) { exit 7 }; Write-Output "SWE_LOOP_METRIC=15/15"; exit 0'
-        $env:SWE_LOOP_MAX_STALL = $null
+        $env:SWE_LOOP_CHECK_CMD = @'
+if (!(Test-Path -LiteralPath product.txt)) { exit 6 }
+foreach ($name in 'SWE_LOOP_EARLY_EXIT_WARN_S','SWE_LOOP_MAX_STALL','SWE_LOOP_ITER_TIMEOUT_S',
+    'SWE_LOOP_CHECK_CMD','SWE_LOOP_PS_ENGINE','SWE_LOOP_JOURNAL_DIR') {
+    if (Test-Path -LiteralPath "Env:$name") { exit 7 }
+}
+if ($env:SWE_LOOP_ITER -ne '1' -or !$env:SWE_LOOP_SESSION_STARTED) { exit 8 }
+Write-Output "SWE_LOOP_METRIC=15/15"
+'@
+        $env:SWE_LOOP_MAX_STALL = '2'
+        $env:SWE_LOOP_ITER_TIMEOUT_S = '60'
         $env:SWE_LOOP_EARLY_EXIT_WARN_S = '300'
         Test-Invocation check_pass 4 0 13
-        $env:SWE_LOOP_EARLY_EXIT_WARN_S = $null
         if (!(Test-Path -LiteralPath $stop) -or (Get-Content -LiteralPath $stop -Raw) -notlike '*check_passed*') {
             throw 'Expected check_passed STOP.md'
         }
@@ -233,9 +245,17 @@ if ($mode -in 'failure','stop_and_fail') { exit 7 }
         if ($lastSeen -cne 'Check status: last_exit=1 metric=3/6') {
             throw "Expected previous failed check on restart, received '$lastSeen'"
         }
+
+        $env:SWE_LOOP_CHECK_CMD = 'Set-Content -LiteralPath (Join-Path $env:SWE_LOOP_TASK_DIR "STOP.md") -Value "Controller paused"; exit 0'
+        Test-Invocation check_stop 4 0 19
+        if ((Get-Content -LiteralPath $stop -Raw).Trim() -cne 'Controller paused') {
+            throw 'Expected STOP.md written during the check to be preserved'
+        }
+        Remove-Item -LiteralPath $stop
     } finally {
         $env:SWE_LOOP_CHECK_CMD = $savedCheck
         $env:SWE_LOOP_MAX_STALL = $savedStall
+        $env:SWE_LOOP_ITER_TIMEOUT_S = $savedTimeout
         $env:SWE_LOOP_EARLY_EXIT_WARN_S = $savedEarlyExitWarn
     }
 

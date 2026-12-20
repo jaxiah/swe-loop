@@ -424,17 +424,16 @@ def main() -> int:
             eprint(f"[swe-loop] invocation {i}/{budget} started_epoch={now}")
 
             journal_dir = Path(tempfile.mkdtemp(prefix="swe-loop-journal-"))
-            session_env = {
+            session_env = {key: value for key, value in os.environ.items() if key not in RUNNER_ONLY_ENV}
+            session_env.update({
                 "SWE_LOOP_TASK_DIR": str(task),
                 "SWE_LOOP_SHARED_DIR": str(shared_dir),
                 "SWE_LOOP_SESSION_STARTED": str(now),
                 "SWE_LOOP_JOURNAL_DIR": str(journal_dir),
-            }
-            child_env = {key: value for key, value in os.environ.items() if key not in RUNNER_ONLY_ENV}
-            child_env.update(session_env)
+            })
 
             cmd, stdin_bytes, extra_env = build_command(executable, family, shorthand, backend_args, prompt_text)
-            child_env.update(extra_env)
+            child_env = dict(session_env, **extra_env)
 
             start_mono = time.monotonic()
             timed_out = False
@@ -500,22 +499,25 @@ def main() -> int:
                 eprint(f"[swe-loop] batch used={i}/{budget} reason=backend_error")
                 return code
 
-            if early_exit_warn_s and elapsed < early_exit_warn_s:
-                eprint(
-                    f"[swe-loop] warning=short_session invocation={i}/{budget} "
-                    f"exit={code} elapsed_s={elapsed} warn_below_s={early_exit_warn_s}"
-                )
-
+            check_exit: int | None = None
             if check_cmd:
-                check_env = dict(os.environ, **session_env, SWE_LOOP_ITER=str(i))
-                check_env.pop("SWE_LOOP_BUDGET", None)
-                check_env.pop("SWE_LOOP_EARLY_EXIT_WARN_S", None)
+                check_env = dict(session_env, SWE_LOOP_ITER=str(i))
                 check_env.pop("SWE_LOOP_JOURNAL_DIR", None)
                 check_exit, metric = run_check(check_cmd, checkout, check_env, timeout_s=check_timeout)
                 last_check = (check_exit, metric)
                 eprint(f"[swe-loop] check invocation={i}/{budget} exit={check_exit} metric={metric}")
                 entry["check_exit"] = check_exit
                 entry["check_metric"] = metric
+                stop_present = stop_present or stop_file.exists()
+                entry["stop_file"] = stop_present
+
+            if early_exit_warn_s and elapsed < early_exit_warn_s and not stop_present and check_exit != 0:
+                eprint(
+                    f"[swe-loop] warning=short_session invocation={i}/{budget} "
+                    f"exit={code} elapsed_s={elapsed} warn_below_s={early_exit_warn_s}"
+                )
+
+            if check_exit is not None:
                 if stop_present:
                     write_ledger(ledger_path, entry)
                 elif check_exit == 0:
