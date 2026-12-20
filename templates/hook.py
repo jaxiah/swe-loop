@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -481,7 +482,12 @@ def generate_config(backend: str, checkout: Path) -> tuple[Path, dict[str, objec
             }
         }
     if backend == "codex":
-        cmd = f"python -B {hook_rel} handle --backend codex"
+        argv = [sys.executable, "-B", hook_abs, "handle", "--backend", "codex"]
+        if os.name == "nt":
+            # Native Codex uses PowerShell on Windows.
+            cmd = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
+        else:
+            cmd = shlex.join(argv)
         entry = {"type": "command", "command": cmd, "timeout": 5}
         return checkout / ".codex" / "hooks.json", {
             "hooks": {

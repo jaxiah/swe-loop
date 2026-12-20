@@ -25,6 +25,20 @@ EPOCH_RE = re.compile(r"^[1-9][0-9]{0,9}$")
 EFFORT_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 FAMILY_RE = re.compile(r"(?:^|-)(codex|claude|copilot)$")
 DEFAULT_CHECK_TIMEOUT_S = 300
+RUNNER_ONLY_ENV = {
+    "SWE_LOOP_BASH_EXE",
+    "SWE_LOOP_BUDGET",
+    "SWE_LOOP_CHECK_CMD",
+    "SWE_LOOP_CHECK_TIMEOUT_S",
+    "SWE_LOOP_DEADLINE",
+    "SWE_LOOP_DISABLE_HOOKS",
+    "SWE_LOOP_ITER",
+    "SWE_LOOP_ITER_TIMEOUT_S",
+    "SWE_LOOP_MAX_STALL",
+    "SWE_LOOP_NOT_BEFORE",
+    "SWE_LOOP_PS_ENGINE",
+    "SWE_LOOP_STOP_ON_CHECK_PASS",
+}
 
 
 def eprint(msg: str) -> None:
@@ -376,10 +390,13 @@ def main() -> int:
     try:
         for i in range(1, budget + 1):
             if stop_file.exists():
-                eprint(f"[swe-loop] batch used={i - 1} reason=stop_file")
+                eprint(f"[swe-loop] batch used={i - 1}/{budget} reason=stop_file")
                 return 0
             if i == 1 and check_cmd:
-                last_check = read_last_check(ledger_path)
+                recorded_check = read_last_check(ledger_path)
+                # A reopened task may have new instructions or checks since it passed.
+                if recorded_check is not None and recorded_check[0] != 0:
+                    last_check = recorded_check
 
             protocol = task / "loop.md" if (task / "loop.md").is_file() else shared_dir / "loop.md"
             if not protocol.is_file():
@@ -395,25 +412,24 @@ def main() -> int:
 
             now = int(time.time())
             if not_before is not None and now < not_before:
-                eprint(f"[swe-loop] batch used={i - 1} reason=before_window")
+                eprint(f"[swe-loop] batch used={i - 1}/{budget} reason=before_window")
                 return 0
             if deadline is not None and now >= deadline:
-                eprint(f"[swe-loop] batch used={i - 1} reason=window_closed")
+                eprint(f"[swe-loop] batch used={i - 1}/{budget} reason=window_closed")
                 return 0
 
             executable = resolve_executable(agent)
-            eprint(f"[swe-loop] invocation started_epoch={now}")
+            eprint(f"[swe-loop] invocation {i}/{budget} started_epoch={now}")
 
             journal_dir = Path(tempfile.mkdtemp(prefix="swe-loop-journal-"))
-            child_env = os.environ.copy()
-            child_env.pop("SWE_LOOP_ITER", None)
-            child_env.pop("SWE_LOOP_BUDGET", None)
-            child_env.update({
+            session_env = {
                 "SWE_LOOP_TASK_DIR": str(task),
                 "SWE_LOOP_SHARED_DIR": str(shared_dir),
                 "SWE_LOOP_SESSION_STARTED": str(now),
                 "SWE_LOOP_JOURNAL_DIR": str(journal_dir),
-            })
+            }
+            child_env = {key: value for key, value in os.environ.items() if key not in RUNNER_ONLY_ENV}
+            child_env.update(session_env)
 
             cmd, stdin_bytes, extra_env = build_command(executable, family, shorthand, backend_args, prompt_text)
             child_env.update(extra_env)
@@ -443,11 +459,12 @@ def main() -> int:
                     code = 124
 
                 elapsed = int(time.monotonic() - start_mono)
-                eprint(f"[swe-loop] result exit={code} elapsed_s={elapsed}")
+                eprint(f"[swe-loop] result invocation={i}/{budget} exit={code} elapsed_s={elapsed}")
                 stop_present = stop_file.exists()
 
                 entry: dict[str, object] = {
                     "started_epoch": now,
+                    "invocation": i,
                     "exit": code,
                     "elapsed_s": elapsed,
                     "stop_file": stop_present,
@@ -470,7 +487,7 @@ def main() -> int:
             if timed_out:
                 entry["reason"] = "iter_timeout"
                 write_ledger(ledger_path, entry)
-                eprint(f"[swe-loop] batch used={i} reason=iter_timeout")
+                eprint(f"[swe-loop] batch used={i}/{budget} reason=iter_timeout")
                 return 124
 
             if code != 0:
@@ -478,14 +495,16 @@ def main() -> int:
                     eprint("[swe-loop] stop_file present_after_backend_error=true")
                 entry["reason"] = "backend_error"
                 write_ledger(ledger_path, entry)
-                eprint(f"[swe-loop] batch used={i} reason=backend_error")
+                eprint(f"[swe-loop] batch used={i}/{budget} reason=backend_error")
                 return code
 
             if check_cmd:
-                check_env = dict(child_env, SWE_LOOP_ITER=str(i))
+                check_env = dict(os.environ, **session_env, SWE_LOOP_ITER=str(i))
+                check_env.pop("SWE_LOOP_BUDGET", None)
+                check_env.pop("SWE_LOOP_JOURNAL_DIR", None)
                 check_exit, metric = run_check(check_cmd, checkout, check_env, timeout_s=check_timeout)
                 last_check = (check_exit, metric)
-                eprint(f"[swe-loop] check exit={check_exit} metric={metric}")
+                eprint(f"[swe-loop] check invocation={i}/{budget} exit={check_exit} metric={metric}")
                 entry["check_exit"] = check_exit
                 entry["check_metric"] = metric
                 if stop_present:
@@ -493,7 +512,6 @@ def main() -> int:
                 elif check_exit == 0:
                     previous_failure = None
                     stall_count = 0
-                    entry["stall"] = 0
                     if stop_on_check_pass:
                         stop_file.write_text(
                             f"# Stopped by swe-loop: check_passed\n\n"
@@ -505,7 +523,7 @@ def main() -> int:
                         entry["stop_file"] = True
                         entry["reason"] = "check_passed"
                         write_ledger(ledger_path, entry)
-                        eprint(f"[swe-loop] batch used={i} reason=check_passed")
+                        eprint(f"[swe-loop] batch used={i}/{budget} reason=check_passed")
                         return 0
                     write_ledger(ledger_path, entry)
                 else:
@@ -514,11 +532,10 @@ def main() -> int:
                     else:
                         stall_count = 0
                     previous_failure = last_check
-                    entry["stall"] = stall_count
                     if max_stall and stall_count >= max_stall:
                         stop_file.write_text(
-                            f"# Stopped by swe-loop: stalled\n\n"
-                            f"SWE_LOOP_CHECK_CMD showed no change for {stall_count} consecutive checks "
+                            "# Stopped by swe-loop: stalled\n\n"
+                            "Consecutive external checks returned the same failure "
                             f"(exit={check_exit}, metric={metric}).\n\n"
                             f"Inspect progress, ledger.jsonl, and instructions before resuming or adjusting scope.\n",
                             encoding="utf-8",
@@ -526,14 +543,14 @@ def main() -> int:
                         entry["stop_file"] = True
                         entry["reason"] = "stalled"
                         write_ledger(ledger_path, entry)
-                        eprint(f"[swe-loop] batch used={i} reason=stalled")
+                        eprint(f"[swe-loop] batch used={i}/{budget} reason=stalled")
                         return 0
                     write_ledger(ledger_path, entry)
             else:
                 write_ledger(ledger_path, entry)
 
         final_reason = "stop_file" if stop_file.exists() else "budget"
-        eprint(f"[swe-loop] batch used={budget} reason={final_reason}")
+        eprint(f"[swe-loop] batch used={budget}/{budget} reason={final_reason}")
         return 0
     finally:
         if claude_settings_tmp is not None:

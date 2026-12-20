@@ -29,11 +29,17 @@ python -B .swe-loop/hook.py init claude --out -
 
 ### Codex CLI (project-local `.codex/hooks.json`)
 
-Generate the project-local config from the checkout root:
+Generate the project-local config from the checkout root using the Python environment that will run the hook.
 
 ```sh
+# Linux and macOS
+python3 -B .swe-loop/hook.py init codex
+
+# Windows
 python -B .swe-loop/hook.py init codex
 ```
+
+The config records the absolute interpreter and hook script paths so Codex can start from a subdirectory. Regenerate it if either path moves.
 
 Add `.codex/hooks.json` to `.git/info/exclude` if untracked, and trust it in Codex (or pass `--dangerously-bypass-hook-trust` only in vetted automated runs).
 

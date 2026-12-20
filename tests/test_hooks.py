@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,7 @@ class UnifiedHookTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.checkout = Path(self._tmp.name).resolve() / "repo with spaces"
+        self.checkout = Path(self._tmp.name).resolve() / "repo's path with spaces"
         self.shared = self.checkout / ".swe-loop"
         self.task = self.shared / "task-01-demo"
         (self.task / "instructions" / "sub").mkdir(parents=True)
@@ -94,6 +95,27 @@ class UnifiedHookTests(unittest.TestCase):
             else:
                 self.assertIn("PreToolUse", data["hooks"])
                 self.assertIn("Stop", data["hooks"])
+
+    def test_codex_generated_command_runs_from_a_subdirectory(self) -> None:
+        shutil.copyfile(TEMPLATES / "hook.py", self.shared / "hook.py")
+        self._activate_env()
+        _, config = hook.generate_config("codex", self.checkout)
+        command = config["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        if os.name == "nt":
+            shell = shutil.which("pwsh") or "powershell.exe"
+            argv = [shell, "-NoProfile", "-Command", f"{command}\nexit $LASTEXITCODE"]
+        else:
+            argv = ["/bin/sh", "-c", command]
+        payload = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(self.task / "instructions" / "01-goal.md")},
+        }
+        result = subprocess.run(
+            argv, input=json.dumps(payload), cwd=self.task, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("human/Planner-owned", result.stderr)
 
     def test_pre_tool_guards_across_backends(self) -> None:
         self._activate_env()

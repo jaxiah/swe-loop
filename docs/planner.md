@@ -59,6 +59,8 @@ Initialize `<checkout>/.swe-loop/` once per checkout (default to untracked local
 
 Synthesize the complete, self-contained plan for the milestone into `<checkout>/.swe-loop/task-<slug>/instructions/01-goal.md`—do not launch on a vague draft. Once the execution loop is running or between batches, you can asynchronously append new numbered files (`02-...`, `03-...`, `04-...`) to `instructions/` to answer questions, resolve newly surfaced edge cases, or steer execution, and `.swe-loop/hook.py` will surface them to the active session. Keep instructions self-contained without the planning chat, and avoid cluttering them with machine boilerplate already recorded in `env.md`/`project.md`.
 
+Keep batch budgets, remaining calls, and launch-window settings in the dispatch brief. In task instructions and numbered follow-ups, describe progress through acceptance evidence and the remaining work.
+
 Use this lightweight blueprint for `01-goal.md` and any substantial new sub-goal appended later (adapt sections to the task; no rigid schema validator exists). For short mid-run follow-ups (e.g., `02-answer-001.md` or a narrow steering adjustment), skip the full template and write only the delta: which question or prior instruction it answers/supersedes, the exact decision or change, and any new or updated AC pass condition.
 
 ```markdown
@@ -116,7 +118,7 @@ Present a concise review brief (roughly 10 lines) so the human can approve in un
   - PowerShell 7 / 5.1: `pwsh|powershell.exe -NoProfile -File .swe-loop/loop.ps1 task-<slug> N AGENT [--yolo] [MODEL [EFFORT]] [-- BACKEND_ARG ...]`
 
 Choose guardrails appropriate to the execution model (stronger guardrails pay off most for mid/weak execution models):
-- **`SWE_LOOP_CHECK_CMD`**: External acceptance command run by the launcher after each clean iteration (bounded by `SWE_LOOP_CHECK_TIMEOUT_S`, default `300` seconds); records real pass/fail and `SWE_LOOP_METRIC=...` (or last line) into `ledger.jsonl`, injects a compact `Check status:` header into the next fresh prompt, and auto-stops with `STOP.md` on pass (`SWE_LOOP_STOP_ON_CHECK_PASS=1`, default).
+- **`SWE_LOOP_CHECK_CMD`**: External acceptance command run by the launcher after each clean iteration (bounded by `SWE_LOOP_CHECK_TIMEOUT_S`, default `300` seconds). The launcher records the verdict and `SWE_LOOP_METRIC=...` (or last line) in `ledger.jsonl` and includes a compact `Check status:` in the next prompt. At a batch restart, it carries the latest verdict forward if it failed. A passing check writes `STOP.md` and stops by default (`SWE_LOOP_STOP_ON_CHECK_PASS=1`).
 - **`SWE_LOOP_MAX_STALL`**: Positive integer (e.g., `2` or `3`); auto-stops with `STOP.md` when consecutive failing checks make no change in `(exit, metric)`.
 - **`SWE_LOOP_ITER_TIMEOUT_S`**: Per-invocation hard wall-clock limit (kills the child process tree and exits `124` on timeout).
 - **`SWE_LOOP_NOT_BEFORE` / `SWE_LOOP_DEADLINE`**: Launch-window Unix timestamps when runs are time-boxed.

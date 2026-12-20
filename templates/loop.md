@@ -10,7 +10,7 @@ You are a fresh coding-agent session working on one task. The prompt supplies `T
 
 ## 2. Work toward convergence
 
-- **Delivery tasks (default)** Work continuously toward the whole milestone. When an acceptance criterion (`AC`) turns green, record the evidence and continue in the same session. Yield when the milestone is ready for verification, when a real blocker prevents useful work, or when approaching a time or context limit.
+- **For delivery tasks (the default),** work continuously toward the whole milestone. When an acceptance criterion (`AC`) turns green, record the evidence and continue in the same session. Yield when the milestone is ready for verification, when a real blocker prevents useful work, or when approaching a time or context limit.
 - **Exploration / optimization tasks:** Run bounded experiments against the reproducible baseline and stated hypotheses. A negative finding with reproducible evidence counts as progress.
 - **Verification discipline:**
   - Use the task's `Fast loop` command for rapid edit-test cycles. Avoid repeatedly running slow full regression suites mid-session; run the full acceptance check before claiming milestone completion (or let the launcher's check step run it at session end if configured).
