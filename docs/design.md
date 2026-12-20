@@ -51,7 +51,7 @@ flowchart LR
         T2[task-02-...]
     end
     subgraph EP[Execution Plane]
-        E[Shell Loop: one active task at a time]
+        E[loop.py: one active task at a time]
     end
     P <--> SH
     P <--> T1
@@ -73,7 +73,7 @@ The boundaries are intentional. The Planner is harness-aware and task/project-aw
 From the source checkout, run `bash install.sh`, `pwsh -File install.ps1` or `powershell.exe -File install.ps1` to install the control plane as the user-level `$swe-loop` skill for Codex. It contains the Planner protocol, design and hook documentation, and execution templates (`loop.md`, `loop.py`, `hook.py`, `loop.sh`, `loop.ps1`). The Planner copies templates once into `<checkout>/.swe-loop/`. Execution sessions need only the project and local `.swe-loop/` state. For updates use `--update` in Bash and `-Update` in PowerShell. Existing checkouts retain their own copies.
 
 ```text
-~/.swe-loop/
+swe-loop/
 ├── SKILL.md
 ├── agents/openai.yaml
 ├── install.sh / install.ps1

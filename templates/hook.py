@@ -20,19 +20,37 @@ WRITE_TOOLS = {
     "write", "edit", "multiedit", "create", "write_file", "edit_file",
     "replace_file_content", "apply_patch", "patch", "notebookedit",
 }
-SHELL_TOOLS = {"bash", "powershell", "shell", "run_command", "terminal"}
+SHELL_TOOLS = {"bash", "powershell", "shell", "shell_command", "exec_command", "run_command", "terminal"}
 CLAUDE_TOOL_MATCHER = "Bash|PowerShell|Edit|Write|MultiEdit"
 CODEX_TOOL_MATCHER = ".*"
 
 GIT_DANGEROUS_RE = re.compile(
-    r"(?:^|[;&|]\s*|\s)git\s+(?:-[A-Za-z]\s+\S+\s+)*(?:push\b|merge\b|reset\s+--hard\b)",
+    r"(?:^|[;&|(]\s*)(?:(?:env|sudo)\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
+    r"git\s+(?:-[A-Za-z]\s+\S+\s+|--[a-z-]+(?:=\S+)?\s+)*"
+    r"(?:push|merge|reset\s+--hard)(?=$|[\s;&|)])",
     re.IGNORECASE,
 )
-SHELL_PROTECTED_WRITE_RE = re.compile(
-    r"(?:>>?\s*|\b(?:rm|del|erase|mv|move|tee|truncate|sed\s+-i|perl\s+-i|remove-item|set-content|add-content|out-file|move-item)\b[^;&|\n]*)"
-    r"[^\s;&|\n]*(?:instructions[/\\]|loop\.(?:md|py|sh|ps1)\b|hook\.py\b|check\.(?:py|sh|ps1)\b)",
-    re.IGNORECASE,
-)
+
+
+def shell_modifies_protected(command: str, task: Path, shared: Path) -> bool:
+    shared_roots = sorted({".swe-loop", shared.name}, key=len, reverse=True)
+    shared_alt = "|".join(re.escape(r) for r in shared_roots if r)
+    task_esc = re.escape(task.name)
+    task_targets = r"(?:instructions(?:[/\\]|$|\b)|loop\.md\b|check\.(?:py|sh|ps1)\b)"
+    protected_path = (
+        r"(?:[^\s;&|'\"]*[/\\])?(?:"
+        r"(?:" + shared_alt + r")[/\\](?:loop\.(?:md|py|sh|ps1)\b|hook\.py\b)"
+        r"|(?:" + shared_alt + r")[/\\][^/\s;&|'\"\\]+[/\\]" + task_targets
+        + r"|" + task_esc + r"[/\\]" + task_targets
+        + r")"
+    )
+    pattern = re.compile(
+        r"(?:>>?\s*['\"]?|\b(?:rm|del|erase|mv|move|tee|truncate|sed\s+-i|perl\s+-i|"
+        r"remove-item|set-content|add-content|out-file|move-item)\b[^;&|\n]*?[\s'\"=:/\\])"
+        + protected_path,
+        re.IGNORECASE,
+    )
+    return bool(pattern.search(command))
 
 
 def snapshot_tree(root: Path, pattern: str = "*.md") -> dict[str, str]:
@@ -305,7 +323,7 @@ def check_pre_tool(
                 "Blocked by swe-loop hook: unauthorized git push/merge/reset --hard. "
                 "Obtain explicit human authorization (or set SWE_LOOP_ALLOW_GIT_PUSH=1)."
             )
-        if SHELL_PROTECTED_WRITE_RE.search(command):
+        if shell_modifies_protected(command, task, shared):
             return (
                 "Blocked by swe-loop hook: shell command appears to modify protected "
                 "human/Planner-owned files (instructions/, task check.*, or shared loop/hook files)."

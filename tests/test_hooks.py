@@ -159,6 +159,40 @@ class UnifiedHookTests(unittest.TestCase):
         })
         self.assertEqual(code, 2)
 
+        # 2a. Non-.swe-loop repo files with similar names and task progress/scratch files are allowed
+        for allowed_cmd in (
+            "sed -i 's/a/b/' scripts/check.sh",
+            "echo x > src/loop.py",
+            "rm tests/hook.py",
+            "echo x > docs/instructions/setup.md",
+            "echo x > .swe-loop/task-01-demo/progress/01-loop.md",
+            "echo x > .swe-loop/task-01-demo/scratch/check.py",
+        ):
+            self.assertEqual(
+                hook.handle("codex", {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": allowed_cmd},
+                }),
+                (0, None, None),
+                allowed_cmd,
+            )
+
+        for blocked_cmd in (
+            "echo hacked >.swe-loop/loop.py",
+            "rm -rf .swe-loop/task-01-demo/instructions",
+            "Set-Content -Path '.swe-loop\\hook.py' -Value x",
+        ):
+            self.assertEqual(
+                hook.handle("codex", {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "PowerShell",
+                    "tool_input": {"command": blocked_cmd},
+                })[0],
+                2,
+                blocked_cmd,
+            )
+
         # 2b. Task check.{py,sh,ps1} is directly protected against Edit and Bash writes
         (self.task / "check.py").write_text("print('ok')\n", encoding="utf-8")
         check_edit = {
@@ -173,9 +207,36 @@ class UnifiedHookTests(unittest.TestCase):
             "tool_input": {"command": "rm -f .swe-loop/task-01-demo/check.py"},
         })[0], 2)
 
-        # 3. git push blocked by default, allowed with SWE_LOOP_ALLOW_GIT_PUSH=1
+        # 3. git push/merge/reset --hard blocked by default (including exec_command), safe git commands allowed
+        for allowed_git in (
+            "git merge-base HEAD main",
+            "git commit -m 'fix git push handling'",
+        ):
+            self.assertEqual(
+                hook.handle("codex", {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": allowed_git},
+                }),
+                (0, None, None),
+                allowed_git,
+            )
+        for blocked_git in (
+            "git push origin main",
+            "env FOO=1 git push origin main",
+            "cd repo && git merge feature",
+            "git --no-pager reset --hard HEAD~1",
+        ):
+            self.assertEqual(
+                hook.handle("codex", {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "exec_command",
+                    "tool_input": {"command": blocked_git},
+                })[0],
+                2,
+                blocked_git,
+            )
         push_payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git push origin main"}}
-        self.assertEqual(hook.handle("codex", push_payload)[0], 2)
         os.environ["SWE_LOOP_ALLOW_GIT_PUSH"] = "1"
         self.assertEqual(hook.handle("codex", push_payload)[0], 0)
         os.environ.pop("SWE_LOOP_ALLOW_GIT_PUSH")
