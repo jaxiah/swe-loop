@@ -83,8 +83,10 @@ class UnifiedHookTests(unittest.TestCase):
             self.assertTrue(target.is_file())
             data = json.loads(target.read_text(encoding="utf-8"))
             if backend == "codex":
-                self.assertIn("PreToolUse", data)
-                self.assertIn("Stop", data)
+                self.assertEqual(set(data), {"hooks"})
+                self.assertEqual(set(data["hooks"]), {"UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"})
+                for event in ("UserPromptSubmit", "Stop"):
+                    self.assertNotIn("matcher", data["hooks"][event][0])
             elif backend == "copilot":
                 self.assertEqual(data["version"], 1)
                 self.assertIn("preToolUse", data["hooks"])

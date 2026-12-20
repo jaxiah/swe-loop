@@ -484,10 +484,12 @@ def generate_config(backend: str, checkout: Path) -> tuple[Path, dict[str, objec
         cmd = f"python -B {hook_rel} handle --backend codex"
         entry = {"type": "command", "command": cmd, "timeout": 5}
         return checkout / ".codex" / "hooks.json", {
-            "UserPromptSubmit": [{"matcher": ".*", "hooks": [entry]}],
-            "PreToolUse": [{"matcher": CODEX_TOOL_MATCHER, "hooks": [entry]}],
-            "PostToolUse": [{"matcher": CODEX_TOOL_MATCHER, "hooks": [entry]}],
-            "Stop": [{"matcher": ".*", "hooks": [entry]}],
+            "hooks": {
+                "UserPromptSubmit": [{"hooks": [entry]}],
+                "PreToolUse": [{"matcher": CODEX_TOOL_MATCHER, "hooks": [entry]}],
+                "PostToolUse": [{"matcher": CODEX_TOOL_MATCHER, "hooks": [entry]}],
+                "Stop": [{"hooks": [entry]}],
+            }
         }
     if backend == "copilot":
         entry = {
