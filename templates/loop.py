@@ -32,6 +32,7 @@ RUNNER_ONLY_ENV = {
     "SWE_LOOP_CHECK_TIMEOUT_S",
     "SWE_LOOP_DEADLINE",
     "SWE_LOOP_DISABLE_HOOKS",
+    "SWE_LOOP_EARLY_EXIT_WARN_S",
     "SWE_LOOP_ITER",
     "SWE_LOOP_ITER_TIMEOUT_S",
     "SWE_LOOP_MAX_STALL",
@@ -299,6 +300,7 @@ def main() -> int:
         return 2
 
     iter_timeout = parse_positive_int("SWE_LOOP_ITER_TIMEOUT_S")
+    early_exit_warn_s = parse_positive_int("SWE_LOOP_EARLY_EXIT_WARN_S")
     check_timeout = parse_positive_int("SWE_LOOP_CHECK_TIMEOUT_S") or DEFAULT_CHECK_TIMEOUT_S
     max_stall = parse_positive_int("SWE_LOOP_MAX_STALL")
     check_cmd = os.environ.get("SWE_LOOP_CHECK_CMD", "")
@@ -498,9 +500,16 @@ def main() -> int:
                 eprint(f"[swe-loop] batch used={i}/{budget} reason=backend_error")
                 return code
 
+            if early_exit_warn_s and elapsed < early_exit_warn_s:
+                eprint(
+                    f"[swe-loop] warning=short_session invocation={i}/{budget} "
+                    f"exit={code} elapsed_s={elapsed} warn_below_s={early_exit_warn_s}"
+                )
+
             if check_cmd:
                 check_env = dict(os.environ, **session_env, SWE_LOOP_ITER=str(i))
                 check_env.pop("SWE_LOOP_BUDGET", None)
+                check_env.pop("SWE_LOOP_EARLY_EXIT_WARN_S", None)
                 check_env.pop("SWE_LOOP_JOURNAL_DIR", None)
                 check_exit, metric = run_check(check_cmd, checkout, check_env, timeout_s=check_timeout)
                 last_check = (check_exit, metric)
@@ -529,6 +538,10 @@ def main() -> int:
                 else:
                     if last_check == previous_failure:
                         stall_count += 1
+                        eprint(
+                            f"[swe-loop] warning=repeated_check_failure invocation={i}/{budget} "
+                            f"exit={check_exit} metric={metric}"
+                        )
                     else:
                         stall_count = 0
                     previous_failure = last_check

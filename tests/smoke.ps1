@@ -48,6 +48,14 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
     if ($Mode -eq 'budget' -and -not ($output -match "invocation 1/$Budget started_epoch=[0-9]+$")) {
         throw 'Missing invocation timestamp'
     }
+    if ($Mode -eq 'check_pass' -and
+        -not ($output -match '^\[swe-loop\] warning=short_session invocation=1/4 exit=0 elapsed_s=[0-9]+ warn_below_s=300$')) {
+        throw 'Missing short-session warning for a passing check'
+    }
+    if ($Mode -eq 'check_stall' -and
+        @($output -match '^\[swe-loop\] warning=repeated_check_failure ').Count -ne 2) {
+        throw 'Expected one warning per repeated failure, including the failure that pauses the batch'
+    }
     $ids = if (Test-Path -LiteralPath $calls) { @(Get-Content -LiteralPath $calls) } else { @() }
     $uniqueCount = @($ids | Sort-Object -Unique).Count
     if ($ids.Count -ne $Total -or $uniqueCount -ne $Total) {
@@ -108,7 +116,7 @@ $checkout, $shared, $task, $mode, $option, $model, $promptText = $args
 if ($args.Count -ne 7 -or $PWD.Path -ne $checkout -or $option -ne '--model' -or $model -ne 'model with spaces') { exit 8 }
 if ($env:SWE_LOOP_TASK_DIR -ne $task -or $env:SWE_LOOP_SHARED_DIR -ne $shared -or !$env:SWE_LOOP_SESSION_STARTED) { exit 11 }
 foreach ($name in 'SWE_LOOP_BASH_EXE','SWE_LOOP_BUDGET','SWE_LOOP_CHECK_CMD','SWE_LOOP_CHECK_TIMEOUT_S',
-    'SWE_LOOP_DEADLINE','SWE_LOOP_DISABLE_HOOKS','SWE_LOOP_ITER','SWE_LOOP_ITER_TIMEOUT_S',
+    'SWE_LOOP_DEADLINE','SWE_LOOP_DISABLE_HOOKS','SWE_LOOP_EARLY_EXIT_WARN_S','SWE_LOOP_ITER','SWE_LOOP_ITER_TIMEOUT_S',
     'SWE_LOOP_MAX_STALL','SWE_LOOP_NOT_BEFORE','SWE_LOOP_PS_ENGINE','SWE_LOOP_RAW_ARGS','SWE_LOOP_STOP_ON_CHECK_PASS') {
     if (Test-Path -LiteralPath "Env:$name") { exit 12 }
 }
@@ -124,6 +132,7 @@ if ($mode -eq 'trace') {
 if ($promptText -notlike '*protocol marker*') { exit 9 }
 $startedAt = (Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks
 Add-Content -LiteralPath "$task/calls" -Value "$PID/$startedAt"
+if ($mode -eq 'check_pass') { Set-Content -LiteralPath "$checkout/product.txt" -Value 'changed' }
 if ($mode -eq 'timeout') { Start-Sleep -Seconds 15; exit 0 }
 if ($mode -in 'stop','stop_and_fail') { Set-Content -LiteralPath "$task/STOP.md" -Value 'pause' }
 if ($mode -in 'failure','stop_and_fail') { exit 7 }
@@ -180,10 +189,13 @@ if ($mode -in 'failure','stop_and_fail') { exit 7 }
 
     $savedCheck = $env:SWE_LOOP_CHECK_CMD
     $savedStall = $env:SWE_LOOP_MAX_STALL
+    $savedEarlyExitWarn = $env:SWE_LOOP_EARLY_EXIT_WARN_S
     try {
-        $env:SWE_LOOP_CHECK_CMD = 'Write-Output "SWE_LOOP_METRIC=15/15"; exit 0'
+        $env:SWE_LOOP_CHECK_CMD = 'if (!(Test-Path -LiteralPath product.txt) -or (Test-Path Env:SWE_LOOP_EARLY_EXIT_WARN_S)) { exit 7 }; Write-Output "SWE_LOOP_METRIC=15/15"; exit 0'
         $env:SWE_LOOP_MAX_STALL = $null
+        $env:SWE_LOOP_EARLY_EXIT_WARN_S = '300'
         Test-Invocation check_pass 4 0 13
+        $env:SWE_LOOP_EARLY_EXIT_WARN_S = $null
         if (!(Test-Path -LiteralPath $stop) -or (Get-Content -LiteralPath $stop -Raw) -notlike '*check_passed*') {
             throw 'Expected check_passed STOP.md'
         }
@@ -224,6 +236,7 @@ if ($mode -in 'failure','stop_and_fail') { exit 7 }
     } finally {
         $env:SWE_LOOP_CHECK_CMD = $savedCheck
         $env:SWE_LOOP_MAX_STALL = $savedStall
+        $env:SWE_LOOP_EARLY_EXIT_WARN_S = $savedEarlyExitWarn
     }
 
     $savedBudget = $env:SWE_LOOP_BUDGET

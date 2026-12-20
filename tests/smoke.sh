@@ -17,7 +17,7 @@ set -eu
 [[ $# == 3 && $1 == --model && $2 == 'model with spaces' ]]
 [[ -n "${SWE_LOOP_TASK_DIR:-}" && -n "${SWE_LOOP_SHARED_DIR:-}" && -n "${SWE_LOOP_SESSION_STARTED:-}" ]]
 for name in SWE_LOOP_BASH_EXE SWE_LOOP_BUDGET SWE_LOOP_CHECK_CMD SWE_LOOP_CHECK_TIMEOUT_S \
-    SWE_LOOP_DEADLINE SWE_LOOP_DISABLE_HOOKS SWE_LOOP_ITER SWE_LOOP_ITER_TIMEOUT_S \
+    SWE_LOOP_DEADLINE SWE_LOOP_DISABLE_HOOKS SWE_LOOP_EARLY_EXIT_WARN_S SWE_LOOP_ITER SWE_LOOP_ITER_TIMEOUT_S \
     SWE_LOOP_MAX_STALL SWE_LOOP_NOT_BEFORE SWE_LOOP_PS_ENGINE SWE_LOOP_RAW_ARGS SWE_LOOP_STOP_ON_CHECK_PASS; do
     [[ -z "${!name+x}" ]]
 done
@@ -32,6 +32,7 @@ case "${MODE:-normal}" in
         [[ "$SWE_LOOP_ITER_SOFT_LIMIT_S" == 30 && "$SWE_LOOP_ALLOW_GIT_PUSH" == 1 ]]
         call=$(wc -l < "$TASK/calls")
         printf '%s' "$3" > "$TASK/prompt-$((call))" ;;
+    check_pass) printf 'changed\n' > "$CHECKOUT/product.txt" ;;
     stop) printf 'Human decision needed\n' > "$TASK/STOP.md" ;;
     fail) exit 7 ;;
     stop_and_fail) printf 'Pause\n' > "$TASK/STOP.md"; exit 7 ;;
@@ -186,15 +187,19 @@ check_launcher() {
     [[ "$code" -eq 124 ]]
     check_report 1 4 iter_timeout 124
     echo "PASS $name: per-iteration timeout"
-    SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=15/15"; exit 0' \
+    MODE=check_pass SWE_LOOP_EARLY_EXIT_WARN_S=300 \
+        SWE_LOOP_CHECK_CMD='test -f product.txt && test -z "${SWE_LOOP_EARLY_EXIT_WARN_S+x}" || exit 7; echo "SWE_LOOP_METRIC=15/15"' \
         "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 1 4 check_passed 0
+    grep -Eq '^\[swe-loop\] warning=short_session invocation=1/4 exit=0 elapsed_s=[0-9]+ warn_below_s=300$' "$base/report"
     grep -Fq 'check_passed' "$TASK/STOP.md"
     rm "$TASK/STOP.md"
-    echo "PASS $name: check_passed auto-stop"
+    echo "PASS $name: a short session with product changes can still pass the check"
     MODE=check_stall SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=13/15"; exit 1' SWE_LOOP_MAX_STALL=2 \
         "${launcher[@]}" "$TASK_NAME" 5 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 3 5 stalled 0
+    [[ $(grep -c '^\[swe-loop\] warning=repeated_check_failure ' "$base/report") -eq 2 ]]
+    grep -Fxq '[swe-loop] warning=repeated_check_failure invocation=2/5 exit=1 metric=13/15' "$base/report"
     grep -Fq 'stalled' "$TASK/STOP.md"
     [[ -z $(sed -n '1p' "$TASK/seen-prompts.txt") ]]
     [[ $(sed -n '2p' "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 metric=13/15' ]]
