@@ -63,7 +63,7 @@ Synthesize the complete, self-contained plan for the milestone into `<checkout>/
 
 Keep batch budgets, remaining calls, and launch-window settings in the dispatch brief. In task instructions and numbered follow-ups, describe progress through acceptance evidence and the remaining work.
 
-Use this lightweight blueprint for `01-goal.md` and any substantial new sub-goal appended later (adapt sections to the task; no rigid schema validator exists). For short mid-run follow-ups (e.g., `02-answer-001.md` or a narrow steering adjustment), skip the full template and write only the delta: which question or prior instruction it answers/supersedes, the exact decision or change, and any new or updated AC pass condition.
+Follow this five-section blueprint for `01-goal.md` and any substantial new sub-goal appended later. Keep all five section headings consistent so humans can review quickly and executors do not miss boundaries; scale **depth** to task size rather than dropping sections (for small tasks, keep a section to 1–2 lines, or write `None beyond existing conventions.` under `Design & Contract Decisions`). Only omit the `Exploration / Optimization` bullet on delivery tasks, or replace the AC table with baseline/hypothesis/falsification criteria on pure exploration tasks. For short mid-run follow-ups (e.g., `02-answer-001.md` or a narrow steering adjustment), skip the full template and write only the delta: which question or prior instruction it answers/supersedes, the exact decision or change, and any new or updated AC pass condition.
 
 ```markdown
 # <Task or Milestone Title>
