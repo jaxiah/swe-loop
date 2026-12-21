@@ -46,7 +46,7 @@ flowchart LR
         P
     end
     subgraph S[Checkout .swe-loop/ State]
-        SH["Shared: env.md, project.md, loop.md, launcher"]
+        SH["Shared: env.md, project.md, loop.md, loop.py, hook.py, wrappers"]
         T1[task-01-...]
         T2[task-02-...]
     end
@@ -157,7 +157,7 @@ Ownership is a natural-language contract, not a file ACL. Humans may inspect any
 
 ### 5.1 Instructions are flexible, not a fixed artifact workflow
 
-For a small task, `instructions/01-goal.md` may be all that is needed. For a larger architectural task it can contain `01-goal.md`, `02-design.md`, `03-test-strategy.md`, and other documents. The Planner can add an explicit approval step when a task warrants one; there is no programmatic gate. The only requirement is that the execution agent can recover the authorized objective, scope, constraints, necessary context, expected evidence, decision boundary and relevant resource limits from local instructions. A discussion in the Planner's chat is not yet persistent authorization. Do not launch on draft or contradictory instructions.
+For a typical milestone, `instructions/01-goal.md` holds the complete initial plan, and later numbered files (`02-...`, `03-...`) carry async answers, steering updates, or substantial new sub-goals (extra upfront docs may still be added when genuinely needed). The Planner can add an explicit approval step when a task warrants one; there is no programmatic gate. The only requirement is that the execution agent can recover the authorized objective, scope, constraints, necessary context, expected evidence, decision boundary and relevant resource limits from local instructions. A discussion in the Planner's chat is not yet persistent authorization. Do not launch on draft or contradictory instructions.
 
 Prefer adding dated or numbered follow-ups rather than erasing history. A new instruction should explicitly reference a question and say which older guidance it changes. Numbers help ordering but do not magically resolve contradictions. Material changes in scope or direction should be applied at a stopped boundary. A currently running session may not observe a just-written file until it rereads it or exits. Publish complete files (write a temporary file then rename/move it into place where practical); avoid two writers editing the same file. An agent must not assume unanswered questions are approvals.
 
@@ -254,7 +254,7 @@ done
 Both Bash and PowerShell launchers use `TASK N AGENT [--yolo] [MODEL [EFFORT]] [-- BACKEND_ARG ...]` (for example, `bash .swe-loop/loop.sh task-01-pipe-io 6 codex gpt-6.2-sol high`). `TASK` accepts either a bare directory name inside `.swe-loop/` or an explicit path. The launcher uses `N` as a launch cap. Every completed invocation immediately flushes one JSON line with its recorded outcome to `<task>/ledger.jsonl`. The launcher halts the batch on nonzero child exit or timeout.
 
 Optional deterministic guardrails (configured via environment variables; unset preserves minimal behavior) help mid-tier and weaker execution models converge:
-- `SWE_LOOP_CHECK_CMD`: runs from `<checkout>` after each `exit 0` invocation, preserving any agent-written `STOP.md`. Records `SWE_LOOP_METRIC=...` (or the last non-empty output line outside the summary) for repeated-failure comparison. An optional `SWE_LOOP_CHECK_SUMMARY=...` is recorded separately and takes precedence in `Check status:`. A restarted batch receives the latest result if it failed. Auto-stops with `STOP.md` (`reason=check_passed`) on check exit `0` unless `SWE_LOOP_STOP_ON_CHECK_PASS=0`. Bounded by `SWE_LOOP_CHECK_TIMEOUT_S` (default `300` seconds; kills the check process tree and records `exit=124` on hang).
+- `SWE_LOOP_CHECK_CMD`: runs from `<checkout>` after each `exit 0` invocation, preserving any agent-written `STOP.md`, and writes its combined output to `<task>/scratch/last-check.log`. Records `SWE_LOOP_METRIC=...` (or the last non-empty output line outside the summary) for repeated-failure comparison. An optional `SWE_LOOP_CHECK_SUMMARY=...` is recorded separately and takes precedence in `Check status:`. A restarted batch receives the latest result if it failed. Auto-stops with `STOP.md` (`reason=check_passed`) on check exit `0` unless `SWE_LOOP_STOP_ON_CHECK_PASS=0`. Bounded by `SWE_LOOP_CHECK_TIMEOUT_S` (default `300` seconds; kills the check process tree and records `exit=124` on hang).
 - Repeated failing checks with identical `(exit, metric)` emit a stderr warning in a continuing batch. `SWE_LOOP_MAX_STALL` optionally auto-stops with `STOP.md` (`reason=stalled`) after the configured number of repeats following the first failure.
 - `SWE_LOOP_EARLY_EXIT_WARN_S`: optionally emits a stderr warning when a child exits successfully before the configured duration and acceptance failed or no check was configured. An existing `STOP.md` suppresses the warning. A warning prompts control-plane review of the check result and task evidence.
 - `SWE_LOOP_ITER_TIMEOUT_S`: enforces a hard per-invocation wall-clock timeout, kills the child process tree, and exits `124` (`reason=iter_timeout`). Pair with `SWE_LOOP_ITER_SOFT_LIMIT_S` in `hook.py` for graceful wrap-up reminders.

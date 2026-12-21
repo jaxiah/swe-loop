@@ -181,11 +181,28 @@ class CheckResult(NamedTuple):
     summary: str = ""
 
 
+class LoopInterrupted(BaseException):
+    def __init__(self, exit_code: int) -> None:
+        super().__init__(exit_code)
+        self.exit_code = exit_code
+
+
+def write_text_atomic(path: Path, content: str) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(content, encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
 def run_check(
     check_cmd: str,
     checkout: Path,
     env: dict[str, str],
     timeout_s: int = DEFAULT_CHECK_TIMEOUT_S,
+    log_path: Path | None = None,
 ) -> CheckResult:
     ps_engine = os.environ.get("SWE_LOOP_PS_ENGINE")
     bash_exe = os.environ.get("SWE_LOOP_BASH_EXE")
@@ -217,9 +234,21 @@ def run_check(
                 proc.stdout.close()
             except OSError:
                 pass
+        if log_path is not None:
+            write_text_atomic(log_path, f"[swe-loop] check_timeout({timeout_s}s)\n")
         return CheckResult(124, f"check_timeout({timeout_s}s)")
+    except (KeyboardInterrupt, LoopInterrupted):
+        kill_process_tree(proc)
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        raise
 
     output = (stdout_bytes or b"").decode("utf-8", errors="replace")
+    if log_path is not None:
+        write_text_atomic(log_path, output)
     metric = ""
     summary = ""
     last_nonempty = ""
@@ -397,9 +426,23 @@ def main() -> int:
 
     stop_file = task / "STOP.md"
     ledger_path = task / "ledger.jsonl"
+    check_log_path = task / "scratch" / "last-check.log"
     last_check: CheckResult | None = None
     previous_failure: tuple[int, str] | None = None
     stall_count = 0
+    prev_sigterm = None
+    sigterm_installed = False
+
+    if hasattr(signal, "SIGTERM"):
+        def _handle_sigterm(_signum: int, _frame: object) -> None:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            raise LoopInterrupted(143)
+
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+            sigterm_installed = True
+        except (OSError, ValueError):
+            sigterm_installed = False
 
     try:
         for i in range(1, budget + 1):
@@ -449,6 +492,7 @@ def main() -> int:
 
             start_mono = time.monotonic()
             timed_out = False
+            interrupted_code: int | None = None
             code = 0
             try:
                 proc = subprocess.Popen(
@@ -470,6 +514,10 @@ def main() -> int:
                     timed_out = True
                     kill_process_tree(proc)
                     code = 124
+                except (KeyboardInterrupt, LoopInterrupted) as exc:
+                    interrupted_code = exc.exit_code if isinstance(exc, LoopInterrupted) else 130
+                    kill_process_tree(proc)
+                    code = interrupted_code
 
                 elapsed = int(time.monotonic() - start_mono)
                 eprint(f"[swe-loop] result invocation={i}/{budget} exit={code} elapsed_s={elapsed}")
@@ -497,6 +545,12 @@ def main() -> int:
             finally:
                 shutil.rmtree(journal_dir, ignore_errors=True)
 
+            if interrupted_code is not None:
+                entry["reason"] = "interrupted"
+                write_ledger(ledger_path, entry)
+                eprint(f"[swe-loop] batch used={i}/{budget} reason=interrupted")
+                return interrupted_code
+
             if timed_out:
                 entry["reason"] = "iter_timeout"
                 write_ledger(ledger_path, entry)
@@ -515,7 +569,23 @@ def main() -> int:
             if check_cmd:
                 check_env = dict(session_env, SWE_LOOP_ITER=str(i))
                 check_env.pop("SWE_LOOP_JOURNAL_DIR", None)
-                last_check = run_check(check_cmd, checkout, check_env, timeout_s=check_timeout)
+                try:
+                    last_check = run_check(
+                        check_cmd,
+                        checkout,
+                        check_env,
+                        timeout_s=check_timeout,
+                        log_path=check_log_path,
+                    )
+                except (KeyboardInterrupt, LoopInterrupted) as exc:
+                    interrupted_code = exc.exit_code if isinstance(exc, LoopInterrupted) else 130
+                    entry["check_exit"] = interrupted_code
+                    entry["check_metric"] = "check_interrupted"
+                    entry["stop_file"] = stop_present or stop_file.exists()
+                    entry["reason"] = "interrupted"
+                    write_ledger(ledger_path, entry)
+                    eprint(f"[swe-loop] batch used={i}/{budget} reason=interrupted")
+                    return interrupted_code
                 check_exit, metric, summary = last_check
                 eprint(f"[swe-loop] check invocation={i}/{budget} exit={check_exit} metric={metric}")
                 entry["check_exit"] = check_exit
@@ -583,6 +653,11 @@ def main() -> int:
         eprint(f"[swe-loop] batch used={budget}/{budget} reason={final_reason}")
         return 0
     finally:
+        if sigterm_installed and prev_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except (OSError, ValueError):
+                pass
         if claude_settings_tmp is not None:
             try:
                 claude_settings_tmp.unlink(missing_ok=True)

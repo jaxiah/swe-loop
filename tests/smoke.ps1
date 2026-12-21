@@ -34,6 +34,7 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
         check_summary { "3/$Budget reason=stalled" }
         check_stop { "1/$Budget reason=stop_file" }
         check_resume { "$Budget/$Budget reason=budget" }
+        short_unchecked { "$Budget/$Budget reason=budget" }
         trace { "$Budget/$Budget reason=budget" }
         trace_early { "3/$Budget reason=check_passed" }
     }
@@ -52,6 +53,9 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
     }
     if ($Mode -in 'check_pass','stop','check_stop' -and ($output -match '^\[swe-loop\] warning=short_session ')) {
         throw "Unexpected short-session warning for $Mode"
+    }
+    if ($Mode -eq 'short_unchecked' -and -not ($output -match '^\[swe-loop\] warning=short_session ')) {
+        throw 'Expected short-session warning when no check is configured'
     }
     if ($Mode -eq 'check_stall') {
         if (@($output -match '^\[swe-loop\] warning=short_session .* warn_below_s=300$').Count -ne 3) {
@@ -281,6 +285,11 @@ exit 1
             $checkEntries[2].check_summary -cne 'Product inventory still lacks evidence.') {
             throw 'Expected separate stall metrics and prompt summaries in the ledger'
         }
+        $lastCheckLog = Get-Content -LiteralPath "$task/scratch/last-check.log" -Raw
+        if ($lastCheckLog -notlike '*SWE_LOOP_METRIC=unverified=551*' -or
+            $lastCheckLog -notlike '*SWE_LOOP_CHECK_SUMMARY=Product inventory still lacks evidence.*') {
+            throw "Expected full check output in scratch/last-check.log: $lastCheckLog"
+        }
         Remove-Item -LiteralPath $stop
         $env:SWE_LOOP_CHECK_CMD = 'exit 1'
         Test-Invocation check_resume 1 0 23
@@ -288,6 +297,9 @@ exit 1
         if ($lastSeen -cne 'Check status: last_exit=1 summary=Product inventory still lacks evidence.') {
             throw "Expected previous failed summary on restart, received '$lastSeen'"
         }
+        $env:SWE_LOOP_CHECK_CMD = ''
+        $env:SWE_LOOP_EARLY_EXIT_WARN_S = '300'
+        Test-Invocation short_unchecked 1 0 24
     } finally {
         $env:SWE_LOOP_CHECK_CMD = $savedCheck
         $env:SWE_LOOP_MAX_STALL = $savedStall

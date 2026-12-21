@@ -267,7 +267,7 @@ class UnifiedHookTests(unittest.TestCase):
         stats = json.loads((self.journal / "stats.json").read_text(encoding="utf-8"))
         self.assertEqual(stats["tool_calls"], 1)
 
-        # Nested instruction change triggers reminder across backends
+        # Nested instruction change (including non-Markdown attachments) triggers reminder across backends
         (self.task / "instructions" / "sub" / "02.md").write_text("secret-value\n", encoding="utf-8")
         code, out, err = hook.handle("copilot", {"event": "postToolUse"})
         self.assertEqual(code, 0)
@@ -275,13 +275,19 @@ class UnifiedHookTests(unittest.TestCase):
         self.assertNotIn("secret-value", out["additionalContext"])
         self.assertEqual(hook.handle("copilot", {"event": "postToolUse"}), (0, None, None))
 
+        (self.task / "instructions" / "03-schema.json").write_text('{"version": 1}\n', encoding="utf-8")
+        code, out, err = hook.handle("claude", {"hook_event_name": "PostToolUse"})
+        self.assertEqual(code, 0)
+        self.assertIn("Task state changed", out["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(hook.handle("claude", {"hook_event_name": "PostToolUse"}), (0, None, None))
+
         # Soft limit fires once
         os.environ["SWE_LOOP_ITER_SOFT_LIMIT_S"] = "600"
         code, out, err = hook.handle("codex", {"hook_event_name": "PostToolUse"}, now_epoch=started + 605)
         self.assertIn("Soft iteration time limit (600s) reached", out["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(hook.handle("codex", {"hook_event_name": "PostToolUse"}, now_epoch=started + 610), (0, None, None))
         stats = json.loads((self.journal / "stats.json").read_text(encoding="utf-8"))
-        self.assertEqual(stats["hook_notices"], 2)
+        self.assertEqual(stats["hook_notices"], 3)
 
     def test_stop_hook_bounces_once_when_code_changed_without_progress(self) -> None:
         subprocess.run(["git", "init"], cwd=str(self.checkout), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -343,15 +349,88 @@ class UnifiedHookTests(unittest.TestCase):
         self.assertEqual(out["decision"], "block")
         self.assertIn("progress/", out["reason"])
 
-    def test_run_check_timeout_kills_hanging_command(self) -> None:
+    def test_run_check_timeout_and_last_check_log(self) -> None:
+        log_path = self.task / "scratch" / "last-check.log"
+        fail_cmd = f'"{sys.executable}" -c "import sys; print(\'traceback line 1\'); print(\'SWE_LOOP_METRIC=1/5\'); sys.exit(1)"'
+        fail_res = loop.run_check(fail_cmd, self.checkout, os.environ.copy(), timeout_s=10, log_path=log_path)
+        self.assertEqual(fail_res.exit_code, 1)
+        self.assertEqual(fail_res.metric, "1/5")
+        self.assertIn("traceback line 1", log_path.read_text(encoding="utf-8"))
+
         hang_cmd = f'"{sys.executable}" -c "import time; time.sleep(30)"'
         t0 = time.monotonic()
-        result = loop.run_check(hang_cmd, self.checkout, os.environ.copy(), timeout_s=1)
+        result = loop.run_check(hang_cmd, self.checkout, os.environ.copy(), timeout_s=1, log_path=log_path)
         elapsed = time.monotonic() - t0
         self.assertEqual(result.exit_code, 124)
         self.assertEqual(result.metric, "check_timeout(1s)")
         self.assertEqual(result.summary, "")
         self.assertLess(elapsed, 10.0)
+        self.assertIn("check_timeout(1s)", log_path.read_text(encoding="utf-8"))
+
+    def test_interrupt_kills_child_tree_and_records_ledger(self) -> None:
+        from unittest import mock
+
+        spawned: list[subprocess.Popen[bytes]] = []
+        real_popen = subprocess.Popen
+
+        class InterruptingPopen(real_popen):
+            def communicate(self, *args, **kwargs):
+                time.sleep(0.1)
+                raise KeyboardInterrupt()
+
+            def wait(self, *args, **kwargs):
+                if kwargs.get("timeout") is None:
+                    time.sleep(0.1)
+                    raise KeyboardInterrupt()
+                return super().wait(*args, **kwargs)
+
+        def popen_factory(*args, **kwargs):
+            cmd_arg = args[0] if args else kwargs.get("args")
+            if isinstance(cmd_arg, list) and cmd_arg and str(cmd_arg[0]).lower() == "taskkill.exe":
+                return real_popen(*args, **kwargs)
+            proc = InterruptingPopen(*args, **kwargs)
+            spawned.append(proc)
+            return proc
+
+        hang_cmd = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+        with mock.patch.object(loop.subprocess, "Popen", popen_factory):
+            with self.assertRaises(KeyboardInterrupt):
+                loop.run_check(hang_cmd, self.checkout, os.environ.copy(), timeout_s=10)
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNotNone(spawned[0].poll())
+
+        # Interrupting main() during a child session kills the child and records reason=interrupted
+        spawned.clear()
+        orig_file = loop.__file__
+        orig_argv = list(sys.argv)
+        saved_check = os.environ.pop("SWE_LOOP_CHECK_CMD", None)
+        saved_timeout = os.environ.pop("SWE_LOOP_ITER_TIMEOUT_S", None)
+        try:
+            loop.__file__ = str(self.shared / "loop.py")
+            sys.argv = [
+                str(self.shared / "loop.py"),
+                self.task.name,
+                "3",
+                sys.executable,
+                "-c",
+                "import time; time.sleep(30)",
+            ]
+            with mock.patch.object(loop.subprocess, "Popen", popen_factory):
+                exit_code = loop.main()
+        finally:
+            loop.__file__ = orig_file
+            sys.argv = orig_argv
+            if saved_check is not None:
+                os.environ["SWE_LOOP_CHECK_CMD"] = saved_check
+            if saved_timeout is not None:
+                os.environ["SWE_LOOP_ITER_TIMEOUT_S"] = saved_timeout
+
+        self.assertEqual(exit_code, 130)
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNotNone(spawned[0].poll())
+        entry = json.loads((self.task / "ledger.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(entry["exit"], 130)
+        self.assertEqual(entry["reason"], "interrupted")
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@
    - Blocks unauthorized `git push`, `git merge`, and `git reset --hard` (opt out via `SWE_LOOP_ALLOW_GIT_PUSH=1`).
    - Blocks new shell commands once `<task>/STOP.md` is present, while still allowing file reads and writing a final checkpoint in `progress/`.
 2. **Async state-change & soft time-limit reminders (`PostToolUse` / `postToolUse`)**:
-   - Watches `instructions/**/*.md` and `STOP.md` and injects a reminder on the next tool return whenever they change.
+   - Watches `instructions/**` and `STOP.md` and injects a reminder on the next tool return whenever they change.
    - Emits a one-time wrap-up reminder once `SWE_LOOP_ITER_SOFT_LIMIT_S` elapses from `SWE_LOOP_SESSION_STARTED`.
    - Records lightweight `tool_calls`, `hook_blocks`, `hook_notices`, and `stop_bounces` counters that `loop.py` appends to `<task>/ledger.jsonl` (non-zero guard counters only).
 3. **Missing-checkpoint guard (`Stop`, Claude Code & Codex CLI)**:

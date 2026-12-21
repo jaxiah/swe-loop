@@ -43,7 +43,7 @@ Run one installer from the repository root using your preferred shell. Requires 
 | PowerShell 7 | `pwsh -NoProfile -File install.ps1` | `pwsh -NoProfile -File install.ps1 -Update` | `-SkillsDir DIR` |
 | Windows PowerShell 5.1 | `powershell.exe -NoProfile -File install.ps1` | `powershell.exe -NoProfile -File install.ps1 -Update` | `-SkillsDir DIR` |
 
-The installer copies the skill entry point, UI metadata, Planner protocol, design doc, hook documentation, and execution templates (`loop.md`, `loop.py`, `hook.py`, `loop.sh`, `loop.ps1`) to `$CODEX_HOME/skills/swe-loop` (default `~/.codex/skills/swe-loop`). An identical install is a no-op. Both installers share a SHA-256 manifest, protect local edits, and roll back failed updates.
+The installer copies the skill entry point, UI metadata, Planner protocol, design doc, hook documentation, and execution templates (`loop.md`, `loop.py`, `hook.py`, `loop.sh`, `loop.ps1`) to `$CODEX_HOME/skills/swe-loop` (default `~/.codex/skills/swe-loop`), or any other agent skills directory passed via `--skills-dir` / `-SkillsDir` (for example `~/.claude/skills`). An identical install is a no-op. Both installers share a SHA-256 manifest, protect local edits, and roll back failed updates. Existing project checkouts keep their own copies in `<checkout>/.swe-loop/`; to upgrade a checkout after updating the skill, copy the updated `templates/{loop.md,loop.py,hook.py,loop.sh,loop.ps1}` over `<checkout>/.swe-loop/` while keeping `env.md`, `project.md`, `knowledge/`, and `task-*` untouched.
 
 ### Repository layout
 
@@ -124,7 +124,7 @@ Omit model and effort for defaults, or pass `-` in the model position to specify
 
 | Variable | Set by | Effect |
 | --- | --- | --- |
-| `SWE_LOOP_CHECK_CMD` | User / Planner | External acceptance command run from `<checkout>` after each `exit 0` invocation (including when preserving an existing `STOP.md`). Records the check verdict and metric in `ledger.jsonl` and supplies `Check status:` to the next invocation. A restarted batch carries forward the last result if it failed. |
+| `SWE_LOOP_CHECK_CMD` | User / Planner | External acceptance command run from `<checkout>` after each `exit 0` invocation (including when preserving an existing `STOP.md`). Runs in the launcher's shell (PowerShell for `loop.ps1`, Bash for `loop.sh`, or the OS default shell when invoking `loop.py` directly), writes full output to `<task>/scratch/last-check.log`, records the check verdict and metric in `ledger.jsonl`, and supplies `Check status:` to the next invocation. A restarted batch carries forward the last result if it failed. |
 | `SWE_LOOP_CHECK_TIMEOUT_S` | User / Planner | Positive seconds (default `300`). Hard wall-clock timeout for `SWE_LOOP_CHECK_CMD`; kills the check process tree and records `exit=124`, `metric=check_timeout(Ns)`. |
 | `SWE_LOOP_STOP_ON_CHECK_PASS` | User / Planner | `1` (default) writes `STOP.md` and exits `reason=check_passed` when check exits `0`. Set `0` to continue. |
 | `SWE_LOOP_MAX_STALL` | User / Planner | Positive integer. Writes `STOP.md` (`reason=stalled`) after this many consecutive repeats of an identical failing `(exit, metric)` following its first occurrence. |

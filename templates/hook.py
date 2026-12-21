@@ -71,7 +71,7 @@ def snapshot_tree(root: Path, pattern: str = "*.md") -> dict[str, str]:
 
 def snapshot_task_state(task: Path) -> dict[str, str]:
     versions: dict[str, str] = {}
-    for rel, digest in snapshot_tree(task / "instructions", "*.md").items():
+    for rel, digest in snapshot_tree(task / "instructions", "*").items():
         versions[f"instructions/{rel}"] = digest
     stop = task / "STOP.md"
     try:

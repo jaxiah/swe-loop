@@ -255,6 +255,8 @@ check_launcher() {
     [[ $(tail -n 2 "$TASK/seen-prompts.txt" | sort -u) == 'Check status: last_exit=1 summary=Full acceptance failed. Product coverage is incomplete.' ]]
     tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_metric": "unverified=551"'
     tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_summary": "Product inventory still lacks evidence."'
+    grep -Fq 'SWE_LOOP_METRIC=unverified=551' "$TASK/scratch/last-check.log"
+    grep -Fq 'SWE_LOOP_CHECK_SUMMARY=Product inventory still lacks evidence.' "$TASK/scratch/last-check.log"
     rm "$TASK/STOP.md"
     MODE=check_stall SWE_LOOP_CHECK_CMD='exit 1' \
         "${launcher[@]}" "$TASK_NAME" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
