@@ -31,7 +31,6 @@ VERDICT_RE = re.compile(
     r"^\s*(?:[#>*_` -]*)(?:\*\*)?verdict(?:\*\*)?\s*:\s*(accept|reject|escalate)\b",
     re.IGNORECASE,
 )
-DEFAULT_CHECK_TIMEOUT_S = 300
 MAX_STOP_REJECTS = 2
 HOOK_ENV_VARS = {
     "SWE_LOOP_TASK_DIR",
@@ -43,22 +42,14 @@ HOOK_ENV_VARS = {
 RUNNER_ONLY_ENV = {
     "SWE_LOOP_BASH_EXE",
     "SWE_LOOP_BUDGET",
-    "SWE_LOOP_CHECK_CMD",
     "SWE_LOOP_ITER",
     "SWE_LOOP_ITER_TIMEOUT_S",
-    "SWE_LOOP_MAX_STALL",
     "SWE_LOOP_PS_ENGINE",
 }
 
 
 class TaskLockedError(RuntimeError):
     pass
-
-
-class CheckResult(NamedTuple):
-    exit_code: int
-    metric: str
-    summary: str = ""
 
 
 class RunResult(NamedTuple):
@@ -331,7 +322,6 @@ def run_agent_subprocess(
 
     with contextlib.ExitStack() as stack:
         if stdin_bytes is not None:
-            # Feed prompts from a temporary file so large prompts never deadlock on pipe buffers.
             stdin_handle = stack.enter_context(tempfile.TemporaryFile())
             stdin_handle.write(stdin_bytes)
             stdin_handle.flush()
@@ -361,74 +351,6 @@ def run_agent_subprocess(
     return RunResult(code, int(time.monotonic() - start_mono), timed_out, interrupted_code)
 
 
-def run_check(
-    check_cmd: str,
-    checkout: Path,
-    env: dict[str, str],
-    timeout_s: int = DEFAULT_CHECK_TIMEOUT_S,
-    log_path: Path | None = None,
-) -> CheckResult:
-    ps_engine = os.environ.get("SWE_LOOP_PS_ENGINE")
-    bash_exe = os.environ.get("SWE_LOOP_BASH_EXE")
-    if ps_engine:
-        cmd: list[str] | str = [ps_engine, "-NoProfile", "-Command", check_cmd]
-        use_shell = False
-    elif bash_exe:
-        cmd = [bash_exe, "-c", check_cmd]
-        use_shell = False
-    else:
-        cmd = check_cmd
-        use_shell = True
-
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(checkout),
-        env=env,
-        shell=use_shell,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=(os.name != "nt"),
-    )
-    try:
-        stdout_bytes, _ = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        kill_process_tree(proc)
-        if proc.stdout is not None:
-            try:
-                proc.stdout.close()
-            except OSError:
-                pass
-        if log_path is not None:
-            write_text_atomic(log_path, f"[swe-loop] check_timeout({timeout_s}s)\n")
-        return CheckResult(124, f"check_timeout({timeout_s}s)")
-    except (KeyboardInterrupt, LoopInterrupted):
-        kill_process_tree(proc)
-        if proc.stdout is not None:
-            try:
-                proc.stdout.close()
-            except OSError:
-                pass
-        raise
-
-    output = (stdout_bytes or b"").decode("utf-8", errors="replace")
-    if log_path is not None:
-        write_text_atomic(log_path, output)
-    metric = ""
-    summary = ""
-    last_nonempty = ""
-    for line in output.splitlines():
-        trimmed = line.strip()
-        if trimmed:
-            if trimmed.startswith("SWE_LOOP_CHECK_SUMMARY="):
-                summary = trimmed[len("SWE_LOOP_CHECK_SUMMARY="):].strip()
-            else:
-                last_nonempty = trimmed
-                if trimmed.startswith("SWE_LOOP_METRIC="):
-                    metric = trimmed[len("SWE_LOOP_METRIC="):].strip()
-    return CheckResult(proc.returncode, (metric or last_nonempty)[:200], summary[:200])
-
-
 def make_claude_hook_settings(hook_py: Path) -> Path:
     handler = {
         "type": "command",
@@ -455,27 +377,6 @@ def write_ledger(ledger_path: Path, entry: dict[str, object]) -> None:
     with ledger_path.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
         stream.flush()
-
-
-def read_last_check(ledger_path: Path) -> CheckResult | None:
-    last_check: CheckResult | None = None
-    try:
-        with ledger_path.open(encoding="utf-8", errors="replace") as stream:
-            for line in stream:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-                exit_code = entry.get("check_exit")
-                metric = entry.get("check_metric")
-                summary = entry.get("check_summary")
-                if type(exit_code) is int and isinstance(metric, str):
-                    last_check = CheckResult(exit_code, metric, summary if isinstance(summary, str) else "")
-    except FileNotFoundError:
-        pass
-    return last_check
 
 
 def resolve_verify_protocol(task: Path, shared_dir: Path) -> Path | None:
@@ -575,15 +476,11 @@ def handle_claimed_stop(
     checkout: Path,
     stop_file: Path,
     ledger_path: Path,
-    check_log_path: Path,
     executable: str,
     family: str | None,
     shorthand: bool,
     verifier_backend_args: list[str],
     iter_timeout: int | None,
-    check_exit: int | None,
-    metric: str,
-    summary: str,
     stop_guard_blocks: int,
     stop_rejects: int,
     entry: dict[str, object],
@@ -603,36 +500,6 @@ def handle_claimed_stop(
         return StopAction("stop", 0), stop_rejects
 
     report_path = task / "logs" / f"verify-{invocation}-{now}.md"
-    if check_exit is not None and check_exit != 0:
-        detail_text = summary or metric
-        write_text_atomic(
-            report_path,
-            "VERDICT: REJECT\n\n"
-            f"Deterministic check failed before completion (SWE_LOOP_CHECK_CMD exit={check_exit}: {detail_text}).\n"
-            f"Inspect {check_log_path} and fix all failures before writing STOP.md again.\n",
-        )
-        stop_rejects += 1
-        entry["verify_verdict"] = "reject"
-        entry["verify_source"] = "check_cmd"
-        entry["verify_report"] = str(report_path)
-        eprint(
-            f"[swe-loop] verify invocation={invocation}/{budget} verdict=reject "
-            f"source=check_cmd rejects={stop_rejects}/{MAX_STOP_REJECTS}"
-        )
-        if stop_rejects > MAX_STOP_REJECTS:
-            entry["reason"] = "verify_reject_limit"
-            write_ledger(ledger_path, entry)
-            eprint(f"[swe-loop] batch used={invocation}/{budget} reason=verify_reject_limit")
-            return StopAction("stop", 0), stop_rejects
-        archive_rejected_stop(stop_file, task, invocation, now)
-        entry["stop_file"] = False
-        write_ledger(ledger_path, entry)
-        feedback = (
-            f"Verification feedback: previous STOP.md was rejected because SWE_LOOP_CHECK_CMD failed "
-            f"(exit={check_exit}); read {report_path} and {check_log_path} and fix all gaps."
-        )
-        return StopAction("continue", 0, feedback), stop_rejects
-
     try:
         report_path.unlink(missing_ok=True)
     except OSError:
@@ -644,9 +511,6 @@ def handle_claimed_stop(
         f"STOP file: {stop_file}",
         f"Report file: {report_path}",
     ]
-    if check_exit is not None:
-        detail = f"summary={summary}" if summary else f"metric={metric}"
-        verify_header.append(f"Last check status: exit={check_exit} {detail}")
     verify_prompt = "\n".join(verify_header) + "\n\n" + verify_protocol.read_text(encoding="utf-8")
 
     verifier_env = {
@@ -658,11 +522,10 @@ def handle_claimed_stop(
     v_cmd, v_stdin_bytes, v_extra_env = build_command(
         executable, family, shorthand, verifier_backend_args, verify_prompt
     )
-    v_child_env = dict(verifier_env, **v_extra_env)
 
     eprint(f"[swe-loop] verify invocation={invocation}/{budget} started_epoch={int(time.time())}")
     git_before = git_tracked_fingerprint(checkout)
-    v_res = run_agent_subprocess(v_cmd, checkout, v_child_env, v_stdin_bytes, iter_timeout)
+    v_res = run_agent_subprocess(v_cmd, checkout, dict(verifier_env, **v_extra_env), v_stdin_bytes, iter_timeout)
     if v_res.interrupted_code is not None:
         entry["verify_exit"] = v_res.exit_code
         entry["verify_elapsed_s"] = v_res.elapsed_s
@@ -740,9 +603,6 @@ def main() -> int:
 
     task_arg, budget, agent = argv[0], int(argv[1]), argv[2]
     iter_timeout = parse_positive_int("SWE_LOOP_ITER_TIMEOUT_S")
-    check_timeout = max(DEFAULT_CHECK_TIMEOUT_S, iter_timeout) if iter_timeout else DEFAULT_CHECK_TIMEOUT_S
-    max_stall = parse_positive_int("SWE_LOOP_MAX_STALL")
-    check_cmd = os.environ.get("SWE_LOOP_CHECK_CMD", "")
 
     shared_dir = Path(__file__).resolve().parent
     checkout = shared_dir.parent
@@ -768,12 +628,8 @@ def main() -> int:
 
     stop_file = task / "STOP.md"
     ledger_path = task / "ledger.jsonl"
-    check_log_path = task / "logs" / "last-check.log"
     lock_path = task / "logs" / ".runner.lock"
-    last_check: CheckResult | None = None
     last_verify_feedback: str | None = None
-    previous_failure: tuple[int, str] | None = None
-    stall_count = 0
     stop_rejects = 0
     prev_sigterm = None
     sigterm_installed = False
@@ -802,10 +658,6 @@ def main() -> int:
                 if stop_file.exists():
                     eprint(f"[swe-loop] batch used={i - 1}/{budget} reason=stop_file")
                     return 0
-                if i == 1 and check_cmd:
-                    recorded_check = read_last_check(ledger_path)
-                    if recorded_check is not None and recorded_check.exit_code != 0:
-                        last_check = recorded_check
 
                 protocol = task / "loop.md" if (task / "loop.md").is_file() else shared_dir / "loop.md"
                 if not protocol.is_file():
@@ -813,9 +665,6 @@ def main() -> int:
                     return 1
 
                 header_lines = [f"Task workspace: {task}", f"Shared workspace: {shared_dir}"]
-                if last_check is not None:
-                    detail = f"summary={last_check.summary}" if last_check.summary else f"metric={last_check.metric}"
-                    header_lines.append(f"Check status: last_exit={last_check.exit_code} {detail}")
                 if last_verify_feedback is not None:
                     header_lines.append(last_verify_feedback)
                     last_verify_feedback = None
@@ -886,40 +735,13 @@ def main() -> int:
                     eprint(f"[swe-loop] batch used={i}/{budget} reason=backend_error")
                     return code
 
-                check_exit: int | None = None
-                metric, summary = "", ""
-                if check_cmd:
-                    check_env = dict(session_env, SWE_LOOP_ITER=str(i))
-                    check_env.pop("SWE_LOOP_JOURNAL_DIR", None)
-                    try:
-                        last_check = run_check(check_cmd, checkout, check_env, timeout_s=check_timeout, log_path=check_log_path)
-                    except (KeyboardInterrupt, LoopInterrupted) as exc:
-                        interrupted_code = exc.exit_code if isinstance(exc, LoopInterrupted) else 130
-                        entry["check_exit"] = interrupted_code
-                        entry["check_metric"] = "check_interrupted"
-                        entry["stop_file"] = stop_present or stop_file.exists()
-                        entry["reason"] = "interrupted"
-                        write_ledger(ledger_path, entry)
-                        eprint(f"[swe-loop] batch used={i}/{budget} reason=interrupted")
-                        return interrupted_code
-                    check_exit, metric, summary = last_check
-                    eprint(f"[swe-loop] check invocation={i}/{budget} exit={check_exit} metric={metric}")
-                    entry["check_exit"] = check_exit
-                    entry["check_metric"] = metric
-                    if summary:
-                        entry["check_summary"] = summary
-                    stop_present = stop_present or stop_file.exists()
-                    entry["stop_file"] = stop_present
-
                 if stop_present:
                     action, stop_rejects = handle_claimed_stop(
                         invocation=i, budget=budget, now=now, task=task, shared_dir=shared_dir,
                         checkout=checkout, stop_file=stop_file, ledger_path=ledger_path,
-                        check_log_path=check_log_path, executable=executable, family=family,
-                        shorthand=shorthand, verifier_backend_args=verifier_backend_args,
-                        iter_timeout=iter_timeout, check_exit=check_exit, metric=metric,
-                        summary=summary, stop_guard_blocks=stop_guard_blocks,
-                        stop_rejects=stop_rejects, entry=entry,
+                        executable=executable, family=family, shorthand=shorthand,
+                        verifier_backend_args=verifier_backend_args, iter_timeout=iter_timeout,
+                        stop_guard_blocks=stop_guard_blocks, stop_rejects=stop_rejects, entry=entry,
                     )
                     if action.feedback is not None:
                         last_verify_feedback = action.feedback
@@ -927,46 +749,7 @@ def main() -> int:
                         return action.exit_code
                     continue
 
-                if check_exit is not None:
-                    if check_exit == 0:
-                        stop_file.write_text(
-                            f"# Stopped by swe-loop: check_passed\n\n"
-                            f"SWE_LOOP_CHECK_CMD exited 0.\nMetric: {metric}\n\n"
-                            f"Review artifacts independently before accepting or resuming.\n",
-                            encoding="utf-8",
-                        )
-                        entry["stop_file"] = True
-                        entry["reason"] = "check_passed"
-                        write_ledger(ledger_path, entry)
-                        eprint(f"[swe-loop] batch used={i}/{budget} reason=check_passed")
-                        return 0
-                    else:
-                        failure = (check_exit, metric)
-                        if failure == previous_failure:
-                            stall_count += 1
-                            eprint(
-                                f"[swe-loop] warning=repeated_check_failure invocation={i}/{budget} "
-                                f"exit={check_exit} metric={metric}"
-                            )
-                        else:
-                            stall_count = 0
-                        previous_failure = failure
-                        if max_stall and stall_count >= max_stall:
-                            stop_file.write_text(
-                                "# Stopped by swe-loop: stalled\n\n"
-                                "Consecutive external checks returned the same failure "
-                                f"(exit={check_exit}, metric={metric}).\n\n"
-                                f"Inspect progress, ledger.jsonl, and instructions before resuming or adjusting scope.\n",
-                                encoding="utf-8",
-                            )
-                            entry["stop_file"] = True
-                            entry["reason"] = "stalled"
-                            write_ledger(ledger_path, entry)
-                            eprint(f"[swe-loop] batch used={i}/{budget} reason=stalled")
-                            return 0
-                        write_ledger(ledger_path, entry)
-                else:
-                    write_ledger(ledger_path, entry)
+                write_ledger(ledger_path, entry)
 
             final_reason = "stop_file" if stop_file.exists() else "budget"
             eprint(f"[swe-loop] batch used={budget}/{budget} reason={final_reason}")

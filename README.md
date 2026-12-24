@@ -41,10 +41,10 @@ swe-loop/
     ├── instructions/           # Human/Planner-owned 01-goal.md & numbered follow-ups (02-...)
     ├── progress/               # Executor per-session factual checkpoints
     ├── notes/                  # Executor durable reusable findings (optional)
-    ├── check.{py,sh,ps1}       # Optional runnable check for SWE_LOOP_CHECK_CMD
+    ├── check.{py,sh,ps1}       # Optional runnable acceptance script (used by executor & verifier, protected by hook.py)
     ├── STOP.md                 # Present when stopped/parked (Status: done | Status: blocked | human pause)
     ├── ledger.jsonl            # Auto-written per-invocation record
-    └── logs/                   # Auto-created runtime logs (last-check.log, verify-*.md, rejected-stop-*.md, .runner.lock)
+    └── logs/                   # Auto-created runtime logs (verify-*.md, rejected-stop-*.md, .runner.lock)
 ```
 
 ## Start with a Planner
@@ -93,12 +93,10 @@ Use `-` in the model slot to set only effort; put `--yolo` immediately after `co
 
 | Variable | Effect |
 | --- | --- |
-| `SWE_LOOP_CHECK_CMD` | External acceptance command run from `<checkout>` after each `exit 0` invocation (in the launcher's shell; bounded by 300s or `SWE_LOOP_ITER_TIMEOUT_S`). Writes full output to `<task>/logs/last-check.log`, reads optional `SWE_LOOP_METRIC=...` (for stall comparison) and `SWE_LOOP_CHECK_SUMMARY=...` (for next prompt `Check status:`), carries forward failed results on restart, and stops with `reason=check_passed` on exit `0`. |
-| `SWE_LOOP_MAX_STALL` | Positive integer. Writes `STOP.md` (`reason=stalled`) after this many consecutive repeats of an identical failing `(exit, metric)` following its first occurrence. |
-| `SWE_LOOP_ITER_TIMEOUT_S` | Positive seconds. Hard per-invocation wall-clock timeout for executor and verifier; kills process tree and exits `124` (`reason=iter_timeout`). |
+| `SWE_LOOP_ITER_TIMEOUT_S` | Optional positive seconds. Hard per-invocation wall-clock timeout for executor and verifier; kills process tree and exits `124` (`reason=iter_timeout`). |
 
 Automatic file-driven guardrails (no extra knobs):
-- **Stop Verifier**: active whenever `.swe-loop/verify.md` (or `<task>/verify.md`) exists. Checks executor-claimed completion `STOP.md` files (deterministically if `SWE_LOOP_CHECK_CMD` failed, else via a fresh same-model verifier with executor hooks bypassed); `REJECT` archives `STOP.md` to `logs/rejected-stop-*.md` and continues within `N` (max 2 rejections); `ACCEPT`, `ESCALATE`, `Status: blocked`, human pauses, or verifier failures park fail-closed.
+- **Stop Verifier**: active whenever `.swe-loop/verify.md` (or `<task>/verify.md`) exists. Runs a fresh same-model verifier (with executor hooks bypassed) on executor-claimed completion `STOP.md` files to run project/task checks and audit diffs; `REJECT` archives `STOP.md` to `logs/rejected-stop-*.md` and continues within `N` (max 2 rejections); `ACCEPT`, `ESCALATE`, `Status: blocked`, human pauses, or verifier failures park fail-closed.
 - **Hooks & locking**: `.swe-loop/hook.py` is auto-wired for Claude Code executor runs (and initialized per project for Codex/Copilot); `loop.py` acquires `<task>/logs/.runner.lock`, flushes `ledger.jsonl` after every invocation, and cleans up child process trees on `SIGINT`/`SIGTERM` (`reason=interrupted`).
 
 ## Tests

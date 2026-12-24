@@ -13,7 +13,7 @@ Three principles guide the harness:
 
 - **Standardize communication, not the workflow**: stable local file contracts and short-lived execution units replace rigid multi-stage pipelines or schema validators.
 - **Fresh sessions, bounded batches**: each execution iteration starts with a clean context window and relies on the coding agent's own inner loop under a finite invocation budget `N`.
-- **Deterministic guardrails, not heavyweight orchestration**: thin, testable mechanisms—external checks, stall breakers, timeouts, project-local hooks, a per-task lock, and a stop-boundary verifier—help economical or mid-tier execution models converge without adding background daemons or LLM schedulers.
+- **Deterministic guardrails, not heavyweight orchestration**: thin, testable mechanisms—finite batch budget `N`, hard per-iteration timeout, project-local hooks, a per-task lock, and a stop-boundary verifier—help economical or mid-tier execution models converge without adding background daemons or LLM schedulers.
 
 ## 2. Architecture
 
@@ -51,8 +51,8 @@ See [README.md](../README.md) for repository layout, `.swe-loop/` tree, CLI shor
 | `instructions/` | Human/Planner write; agents read | Authorized goal (`01-goal.md`) and numbered async follow-ups (`02-...`) |
 | `progress/` | Executor appends | Concise per-session factual handoff checkpoints (revision, verified cases, open gaps, replay cmd) |
 | `notes/` | Executor writes (optional) | Short reusable findings (root causes, invariants, verification tips) so later sessions skip re-investigation |
-| `logs/` | `loop.py` / disposable | Auto-created runtime outputs (`last-check.log`, `verify-*.md`, `rejected-stop-*.md`, `.runner.lock`) and raw temp logs |
-| `check.{py,sh,ps1}` | Human/Planner (optional) | Runnable external acceptance check for `SWE_LOOP_CHECK_CMD` |
+| `logs/` | `loop.py` / disposable | Auto-created runtime outputs (`verify-*.md`, `rejected-stop-*.md`, `.runner.lock`) and raw temp logs |
+| `check.{py,sh,ps1}` | Human/Planner (optional) | Protected acceptance script run by executor and verifier as a tool |
 | `ledger.jsonl` | `loop.py` (auto) | Immediate-flush per-invocation objective record (exit, duration, hook counters, check/verifier outcomes) |
 | `STOP.md` | Executor or Human | Park/stop marker (`Status: done`, `Status: blocked` with options/evidence, or human pause) |
 
@@ -65,18 +65,13 @@ flowchart TD
     S[Start finite batch N] --> C{Budget left and no STOP?}
     C -->|No| X[Exit batch]
     C -->|Yes| A[Fresh Executor session]
-    A --> K{CHECK_CMD set?}
-    K -->|Yes| R[Run external check -> logs/last-check.log]
-    K -->|No| ST
-    R --> ST{Executor wrote completion STOP.md?}
+    A --> ST{Executor wrote completion STOP.md?}
     ST -->|No| C
-    ST -->|Yes, check failed| RJ1[Deterministic REJECT -> archive STOP, continue]
-    ST -->|Yes, check passed/unset| V[Fresh same-model Verifier, hooks bypassed]
+    ST -->|Yes| V[Fresh same-model Verifier, hooks bypassed]
     V -->|ACCEPT| DONE[Keep STOP.md -> verified_done]
-    V -->|REJECT <= 2| RJ2[Archive STOP -> inject logs/verify-*.md]
+    V -->|REJECT <= 2| RJ[Archive STOP -> inject logs/verify-*.md]
     V -->|ESCALATE / limit / error / dirty tree| ESC[Fail-closed: keep STOP.md]
-    RJ1 --> C
-    RJ2 --> C
+    RJ --> C
 ```
 
 Key execution mechanics:
@@ -90,10 +85,9 @@ Key execution mechanics:
 | Mechanism | Enforcement | Boundary |
 |---|---|---|
 | Finite batch & concurrency | `loop.py` loop cap `N` + per-task advisory lock (`logs/.runner.lock`) | Local single-machine advisory lock |
-| External check & stall breaker | `SWE_LOOP_CHECK_CMD` (`logs/last-check.log`) + `SWE_LOOP_MAX_STALL` | Deterministic exit/metric check only |
 | Timeouts & interrupts | `SWE_LOOP_ITER_TIMEOUT_S` + `SIGINT`/`SIGTERM` process-tree kill | Opt-in timeout; best-effort cleanup |
 | Executor hook guardrails | Project-local `hook.py` (Claude auto-wired; Codex/Copilot init) | Not an OS sandbox; bypassed for Planner & Verifier |
-| Stop-boundary verification | Fresh same-model verifier via `verify.md` (`VERDICT:` file contract) | Runs only on claimed completion; fail-closed on errors/edits/>2 rejections |
+| Stop-boundary verification | Fresh same-model verifier via `verify.md` (`VERDICT:` file contract) | Runs only on claimed completion; runs programmatic checks as tools; fail-closed on errors/edits/>2 rejections |
 | Human authority | Approval before launch; explicit review before merge/push/restart | Protocol + hook guardrails, not remote access control |
 
 **Explicit non-goals:** do not add per-iteration Implementor/Verifier pipelines, mandatory YAML/JSON spec validators or approval state machines, background daemons, live TUI wakeup channels, global hook edits, auto-commit/merge/push, or cross-worktree orchestrators.

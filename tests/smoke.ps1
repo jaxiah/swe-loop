@@ -27,13 +27,7 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
         failure { "1/$Budget reason=backend_error" }
         stop_and_fail { "1/$Budget reason=backend_error" }
         timeout { "1/$Budget reason=iter_timeout" }
-        check_pass { "1/$Budget reason=check_passed" }
-        check_stall { "3/$Budget reason=stalled" }
-        check_summary { "3/$Budget reason=stalled" }
-        check_stop { "1/$Budget reason=stop_file" }
-        check_resume { "$Budget/$Budget reason=budget" }
         trace { "$Budget/$Budget reason=budget" }
-        trace_early { "3/$Budget reason=check_passed" }
     }
     if ($report -and "[swe-loop] batch used=$report" -notin [string[]]$output) {
         throw "Unexpected report for $Mode. $output"
@@ -47,11 +41,6 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
     }
     if ($Mode -eq 'budget' -and -not ($output -match "invocation 1/$Budget started_epoch=[0-9]+$")) {
         throw 'Missing invocation timestamp'
-    }
-    if ($Mode -eq 'check_stall') {
-        if (@($output -match '^\[swe-loop\] warning=repeated_check_failure ').Count -ne 2) {
-            throw 'Expected one warning per repeated failure, including the failure that pauses the batch'
-        }
     }
     $ids = if (Test-Path -LiteralPath $calls) { @(Get-Content -LiteralPath $calls) } else { @() }
     $uniqueCount = @($ids | Sort-Object -Unique).Count
@@ -112,15 +101,12 @@ $ErrorActionPreference = 'Stop'
 $checkout, $shared, $task, $mode, $option, $model, $promptText = $args
 if ($args.Count -ne 7 -or $PWD.Path -ne $checkout -or $option -ne '--model' -or $model -ne 'model with spaces') { exit 8 }
 if ($env:SWE_LOOP_TASK_DIR -ne $task -or $env:SWE_LOOP_SHARED_DIR -ne $shared -or !$env:SWE_LOOP_SESSION_STARTED) { exit 11 }
-foreach ($name in 'SWE_LOOP_BASH_EXE','SWE_LOOP_BUDGET','SWE_LOOP_CHECK_CMD',
-    'SWE_LOOP_ITER','SWE_LOOP_ITER_TIMEOUT_S','SWE_LOOP_MAX_STALL','SWE_LOOP_PS_ENGINE','SWE_LOOP_RAW_ARGS') {
+foreach ($name in 'SWE_LOOP_BASH_EXE','SWE_LOOP_BUDGET',
+    'SWE_LOOP_ITER','SWE_LOOP_ITER_TIMEOUT_S','SWE_LOOP_PS_ENGINE','SWE_LOOP_RAW_ARGS') {
     if (Test-Path -LiteralPath "Env:$name") { exit 12 }
 }
 $expectedHead = "Task workspace: $task`nShared workspace: $shared"
 if (!$promptText.StartsWith($expectedHead)) { exit 9 }
-if ($mode -in 'check_stall','check_resume','check_summary') {
-    [IO.File]::AppendAllText("$task/seen-prompts.txt", ($promptText -split "`n")[2] + "`n")
-}
 if ($mode -eq 'trace') {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($promptText))
     [IO.File]::AppendAllText("$task/prompt-trace", $encoded + "`n")
@@ -128,7 +114,6 @@ if ($mode -eq 'trace') {
 if ($promptText -notlike '*protocol marker*') { exit 9 }
 $startedAt = (Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks
 Add-Content -LiteralPath "$task/calls" -Value "$PID/$startedAt"
-if ($mode -eq 'check_pass') { Set-Content -LiteralPath "$checkout/product.txt" -Value 'changed' }
 if ($mode -eq 'timeout') { Start-Sleep -Seconds 15; exit 0 }
 if ($mode -in 'stop','stop_and_fail') { Set-Content -LiteralPath "$task/STOP.md" -Value 'pause' }
 if ($mode -in 'failure','stop_and_fail') { exit 7 }
@@ -167,126 +152,18 @@ if ($mode -in 'failure','stop_and_fail') { exit 7 }
         $env:SWE_LOOP_ITER_TIMEOUT_S = $savedTimeout
     }
 
-    $savedCheck = $env:SWE_LOOP_CHECK_CMD
-    $savedStall = $env:SWE_LOOP_MAX_STALL
-    try {
-        $env:SWE_LOOP_CHECK_CMD = @'
-if (!(Test-Path -LiteralPath product.txt)) { exit 6 }
-foreach ($name in 'SWE_LOOP_MAX_STALL','SWE_LOOP_ITER_TIMEOUT_S',
-    'SWE_LOOP_CHECK_CMD','SWE_LOOP_PS_ENGINE','SWE_LOOP_JOURNAL_DIR') {
-    if (Test-Path -LiteralPath "Env:$name") { exit 7 }
-}
-if ($env:SWE_LOOP_ITER -ne '1' -or !$env:SWE_LOOP_SESSION_STARTED) { exit 8 }
-Write-Output "SWE_LOOP_METRIC=15/15"
-'@
-        $env:SWE_LOOP_MAX_STALL = '2'
-        $env:SWE_LOOP_ITER_TIMEOUT_S = '60'
-        Test-Invocation check_pass 4 0 13
-        if (!(Test-Path -LiteralPath $stop) -or (Get-Content -LiteralPath $stop -Raw) -notlike '*check_passed*') {
-            throw 'Expected check_passed STOP.md'
-        }
-        Remove-Item -LiteralPath $stop
-
-        $env:SWE_LOOP_CHECK_CMD = 'Write-Output "SWE_LOOP_METRIC=13/15"; exit 1'
-        $env:SWE_LOOP_MAX_STALL = '2'
-        Test-Invocation check_stall 5 0 16
-        if (!(Test-Path -LiteralPath $stop) -or (Get-Content -LiteralPath $stop -Raw) -notlike '*stalled*') {
-            throw 'Expected stalled STOP.md'
-        }
-        $seen = @(Get-Content -LiteralPath "$task/seen-prompts.txt")
-        if (![string]::IsNullOrEmpty($seen[0]) -or
-            $seen[1] -cne 'Check status: last_exit=1 metric=13/15' -or
-            $seen[2] -cne 'Check status: last_exit=1 metric=13/15') {
-            throw "Unexpected Check status header: $($seen -join ' | ')"
-        }
-        Remove-Item -LiteralPath $stop
-
-        # Agent-written STOP.md still triggers SWE_LOOP_CHECK_CMD and records verdict in ledger.jsonl
-        $env:SWE_LOOP_CHECK_CMD = 'Write-Output "SWE_LOOP_METRIC=3/6"; exit 1'
-        $env:SWE_LOOP_MAX_STALL = $null
-        Test-Invocation stop 4 0 17
-        $lastLedger = (Get-Content -LiteralPath $ledger | Select-Object -Last 1) | ConvertFrom-Json
-        if (!$lastLedger.stop_file -or $lastLedger.check_exit -ne 1 -or $lastLedger.check_metric -cne '3/6') {
-            throw "Expected check verdict recorded alongside agent STOP.md: $lastLedger"
-        }
-        if ((Get-Content -LiteralPath $stop -Raw).Trim() -cne 'pause') {
-            throw 'Agent STOP.md should not be overwritten by check'
-        }
-        Remove-Item -LiteralPath $stop
-
-        Test-Invocation check_resume 1 0 18
-        $lastSeen = Get-Content -LiteralPath "$task/seen-prompts.txt" -Tail 1
-        if ($lastSeen -cne 'Check status: last_exit=1 metric=3/6') {
-            throw "Expected previous failed check on restart, received '$lastSeen'"
-        }
-
-        $env:SWE_LOOP_CHECK_CMD = 'Set-Content -LiteralPath (Join-Path $env:SWE_LOOP_TASK_DIR "STOP.md") -Value "Controller paused"; exit 0'
-        Test-Invocation check_stop 4 0 19
-        if ((Get-Content -LiteralPath $stop -Raw).Trim() -cne 'Controller paused') {
-            throw 'Expected STOP.md written during the check to be preserved'
-        }
-        Remove-Item -LiteralPath $stop
-
-        $env:SWE_LOOP_MAX_STALL = '1'
-        $env:SWE_LOOP_CHECK_CMD = @'
-if ($env:SWE_LOOP_ITER -eq '1') {
-    Write-Output 'unverified=442'
-} else {
-    Write-Output 'SWE_LOOP_METRIC=unverified=551'
-}
-if ($env:SWE_LOOP_ITER -eq '3') {
-    Write-Output 'SWE_LOOP_CHECK_SUMMARY=Product inventory still lacks evidence.'
-} else {
-    Write-Output 'SWE_LOOP_CHECK_SUMMARY=Full acceptance failed. Product coverage is incomplete.'
-}
-exit 1
-'@
-        Test-Invocation check_summary 4 0 22
-        $seen = @(Get-Content -LiteralPath "$task/seen-prompts.txt" -Tail 2)
-        $expected = 'Check status: last_exit=1 summary=Full acceptance failed. Product coverage is incomplete.'
-        if ($seen.Count -ne 2 -or $seen[0] -cne $expected -or $seen[1] -cne $expected) {
-            throw "Unexpected Check status during summary test: $($seen -join ' | ')"
-        }
-        $checkEntries = @(Get-Content -LiteralPath $ledger -Tail 3 | ForEach-Object { $_ | ConvertFrom-Json })
-        if ($checkEntries[0].check_metric -cne 'unverified=442' -or
-            $checkEntries[1].check_metric -cne 'unverified=551' -or
-            $checkEntries[2].check_metric -cne 'unverified=551' -or
-            $checkEntries[2].check_summary -cne 'Product inventory still lacks evidence.') {
-            throw 'Expected separate stall metrics and prompt summaries in the ledger'
-        }
-        $lastCheckLog = Get-Content -LiteralPath "$task/logs/last-check.log" -Raw
-        if ($lastCheckLog -notlike '*SWE_LOOP_METRIC=unverified=551*' -or
-            $lastCheckLog -notlike '*SWE_LOOP_CHECK_SUMMARY=Product inventory still lacks evidence.*') {
-            throw "Expected full check output in logs/last-check.log: $lastCheckLog"
-        }
-        Remove-Item -LiteralPath $stop
-        $env:SWE_LOOP_CHECK_CMD = 'exit 1'
-        Test-Invocation check_resume 1 0 23
-        $lastSeen = Get-Content -LiteralPath "$task/seen-prompts.txt" -Tail 1
-        if ($lastSeen -cne 'Check status: last_exit=1 summary=Product inventory still lacks evidence.') {
-            throw "Expected previous failed summary on restart, received '$lastSeen'"
-        }
-    } finally {
-        $env:SWE_LOOP_CHECK_CMD = $savedCheck
-        $env:SWE_LOOP_MAX_STALL = $savedStall
-        $env:SWE_LOOP_ITER_TIMEOUT_S = $savedTimeout
-    }
-
     $savedBudget = $env:SWE_LOOP_BUDGET
     $savedIter = $env:SWE_LOOP_ITER
     try {
-        $env:SWE_LOOP_MAX_STALL = $null
         $env:SWE_LOOP_ITER = '99'
         $trace = Join-Path $task 'prompt-trace'
-        $env:SWE_LOOP_CHECK_CMD = 'if ($env:SWE_LOOP_BUDGET -or $env:SWE_LOOP_JOURNAL_DIR) { exit 7 }; Write-Output "SWE_LOOP_METRIC=checked-$env:SWE_LOOP_ITER"; exit 1'
         foreach ($limit in 5,10) {
             Remove-Item -LiteralPath $calls,$ledger,$trace -ErrorAction SilentlyContinue
             $env:SWE_LOOP_BUDGET = "$limit"
             Test-Invocation trace $limit 0 $limit
             $prompts = @(Get-Content -LiteralPath $trace)
-            $fifth = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($prompts[4]))
-            if ($prompts.Count -ne $limit -or !$fifth.Contains('Check status: last_exit=1 metric=checked-4')) {
-                throw "Unexpected prompt trace with budget $limit"
+            if ($prompts.Count -ne $limit) {
+                throw "Unexpected prompt trace count with budget $limit"
             }
             $prefix = $prompts[0..4] -join "`n"
             if ($limit -eq 5) {
@@ -299,17 +176,8 @@ exit 1
                 throw 'Unexpected ledger fields'
             }
         }
-
-        $env:SWE_LOOP_CHECK_CMD = 'if ($env:SWE_LOOP_ITER -eq "3") { exit 0 }; exit 1'
-        foreach ($limit in 5,10) {
-            Remove-Item -LiteralPath $calls,$ledger
-            Test-Invocation trace_early $limit 0 3
-            Remove-Item -LiteralPath $stop
-        }
-        Write-Output 'PASS PowerShell budgets 5 and 10 give identical first five prompts and both stop on success at three'
+        Write-Output 'PASS PowerShell budgets 5 and 10 give identical first five prompts'
     } finally {
-        $env:SWE_LOOP_CHECK_CMD = $savedCheck
-        $env:SWE_LOOP_MAX_STALL = $savedStall
         $env:SWE_LOOP_ITER = $savedIter
         $env:SWE_LOOP_BUDGET = $savedBudget
     }
@@ -359,7 +227,7 @@ ConvertTo-Json -InputObject (@($args) + $forward + @($encodedPrompt)) -Compress
     }
 
     Remove-Item -LiteralPath "$shared/loop.md"
-    Test-Invocation missing 1 1 3
+    Test-Invocation missing 1 1 10
 } finally {
     if ((Split-Path -Parent $base) -eq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
         (Split-Path -Leaf $base) -match '^swe-smoke-[0-9a-f]{32}$') {

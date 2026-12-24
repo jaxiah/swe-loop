@@ -16,21 +16,17 @@ set -eu
 [[ "$PWD" -ef "$CHECKOUT" ]]
 [[ $# == 3 && $1 == --model && $2 == 'model with spaces' ]]
 [[ -n "${SWE_LOOP_TASK_DIR:-}" && -n "${SWE_LOOP_SHARED_DIR:-}" && -n "${SWE_LOOP_SESSION_STARTED:-}" ]]
-for name in SWE_LOOP_BASH_EXE SWE_LOOP_BUDGET SWE_LOOP_CHECK_CMD \
-    SWE_LOOP_ITER SWE_LOOP_ITER_TIMEOUT_S SWE_LOOP_MAX_STALL SWE_LOOP_PS_ENGINE SWE_LOOP_RAW_ARGS; do
+for name in SWE_LOOP_BASH_EXE SWE_LOOP_BUDGET \
+    SWE_LOOP_ITER SWE_LOOP_ITER_TIMEOUT_S SWE_LOOP_PS_ENGINE SWE_LOOP_RAW_ARGS; do
     [[ -z "${!name+x}" ]]
 done
 [[ "$3" == "Task workspace: "*$'\n'"Shared workspace: "*$'\n'* ]]
 [[ "$3" == *'protocol marker'* ]]
-if [[ "${MODE:-normal}" == check_stall ]]; then
-    printf '%s\n' "$3" | sed -n '3p' >> "$TASK/seen-prompts.txt"
-fi
 printf '%s\n' "$$" >> "$TASK/calls"
 case "${MODE:-normal}" in
     trace)
         call=$(wc -l < "$TASK/calls")
         printf '%s' "$3" > "$TASK/prompt-$((call))" ;;
-    check_pass) printf 'changed\n' > "$CHECKOUT/product.txt" ;;
     stop) printf 'Human decision needed\n' > "$TASK/STOP.md" ;;
     fail) exit 7 ;;
     stop_and_fail) printf 'Pause\n' > "$TASK/STOP.md"; exit 7 ;;
@@ -169,91 +165,15 @@ check_launcher() {
     [[ "$code" -eq 124 ]]
     check_report 1 4 iter_timeout 124
     echo "PASS $name: per-iteration timeout"
-    MODE=check_pass SWE_LOOP_MAX_STALL=2 SWE_LOOP_ITER_TIMEOUT_S=60 \
-        SWE_LOOP_CHECK_CMD='
-            test -f product.txt || exit 6
-            for name in SWE_LOOP_MAX_STALL SWE_LOOP_ITER_TIMEOUT_S \
-                SWE_LOOP_CHECK_CMD SWE_LOOP_BASH_EXE SWE_LOOP_JOURNAL_DIR; do
-                test -z "${!name+x}" || exit 7
-            done
-            test "$SWE_LOOP_ITER" -eq 1 && test -n "$SWE_LOOP_SESSION_STARTED" || exit 8
-            echo "SWE_LOOP_METRIC=15/15"
-        ' \
-        "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 4 check_passed 0
-    grep -Fq 'check_passed' "$TASK/STOP.md"
-    rm "$TASK/STOP.md"
-    echo "PASS $name: external check pass writes STOP.md"
-    MODE=check_stall \
-        SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=13/15"; exit 1' SWE_LOOP_MAX_STALL=2 \
-        "${launcher[@]}" "$TASK_NAME" 5 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 3 5 stalled 0
-    [[ $(grep -c '^\[swe-loop\] warning=repeated_check_failure ' "$base/report") -eq 2 ]]
-    grep -Fxq '[swe-loop] warning=repeated_check_failure invocation=2/5 exit=1 metric=13/15' "$base/report"
-    grep -Fq 'stalled' "$TASK/STOP.md"
-    [[ -z $(sed -n '1p' "$TASK/seen-prompts.txt") ]]
-    [[ $(sed -n '2p' "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 metric=13/15' ]]
-    [[ $(sed -n '3p' "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 metric=13/15' ]]
-    rm "$TASK/STOP.md"
-    echo "PASS $name: stall breaker omits the previous batch's passing Check status"
-    # Agent-written STOP.md still runs SWE_LOOP_CHECK_CMD and records verdict in ledger.jsonl
-    MODE=stop SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=3/6"; exit 1' \
-        "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 4 stop_file 0
-    tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_exit": 1'
-    tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_metric": "3/6"'
-    grep -Fxq 'Human decision needed' "$TASK/STOP.md"
-    rm "$TASK/STOP.md"
-    echo "PASS $name: check verdict still recorded when agent writes STOP.md"
-
-    MODE=check_stall \
-        SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=passing"; exit 0' \
-        "${launcher[@]}" "$TASK_NAME" 2 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 2 check_passed 0
-    [[ $(tail -n 1 "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 metric=3/6' ]]
-    rm "$TASK/STOP.md"
-    echo "PASS $name: restart restores the failed check and passing stops cleanly"
-
-    MODE=check_stall SWE_LOOP_MAX_STALL=1 SWE_LOOP_CHECK_CMD='
-        if (( SWE_LOOP_ITER == 1 )); then
-            echo "unverified=442"
-        else
-            echo "SWE_LOOP_METRIC=unverified=551"
-        fi
-        if (( SWE_LOOP_ITER == 3 )); then
-            echo "SWE_LOOP_CHECK_SUMMARY=Product inventory still lacks evidence."
-        else
-            echo "SWE_LOOP_CHECK_SUMMARY=Full acceptance failed. Product coverage is incomplete."
-        fi
-        exit 1
-    ' "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 3 4 stalled 0
-    grep -Fxq '[swe-loop] check invocation=1/4 exit=1 metric=unverified=442' "$base/report"
-    [[ $(grep -c '^\[swe-loop\] warning=repeated_check_failure ' "$base/report") -eq 1 ]]
-    grep -Fxq '[swe-loop] warning=repeated_check_failure invocation=3/4 exit=1 metric=unverified=551' "$base/report"
-    [[ $(tail -n 2 "$TASK/seen-prompts.txt" | sort -u) == 'Check status: last_exit=1 summary=Full acceptance failed. Product coverage is incomplete.' ]]
-    tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_metric": "unverified=551"'
-    tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_summary": "Product inventory still lacks evidence."'
-    grep -Fq 'SWE_LOOP_METRIC=unverified=551' "$TASK/logs/last-check.log"
-    grep -Fq 'SWE_LOOP_CHECK_SUMMARY=Product inventory still lacks evidence.' "$TASK/logs/last-check.log"
-    rm "$TASK/STOP.md"
-    MODE=check_stall SWE_LOOP_CHECK_CMD='exit 1' \
-        "${launcher[@]}" "$TASK_NAME" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 1 budget 0
-    [[ $(tail -n 1 "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 summary=Product inventory still lacks evidence.' ]]
-    echo "PASS $name: the prompt summary survives restart and the metric controls stalling"
 
     local limit call
     mkdir "$base/first-batch"
     for limit in 5 10; do
         rm -f "$TASK/calls" "$TASK/ledger.jsonl"
-        MODE=trace SWE_LOOP_ITER=99 SWE_LOOP_BUDGET="$limit" \
-            SWE_LOOP_MAX_STALL=20 SWE_LOOP_ITER_TIMEOUT_S=60 \
-            SWE_LOOP_CHECK_CMD='test -z "${SWE_LOOP_BUDGET+x}${SWE_LOOP_JOURNAL_DIR+x}" || exit 7; echo "SWE_LOOP_METRIC=checked-${SWE_LOOP_ITER:?}"; exit 1' \
+        MODE=trace SWE_LOOP_ITER=99 SWE_LOOP_BUDGET="$limit" SWE_LOOP_ITER_TIMEOUT_S=60 \
             "${launcher[@]}" "$TASK_NAME" "$limit" bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
         check_report "$limit" "$limit" budget 0
         [[ $(wc -l < "$TASK/calls") -eq "$limit" ]]
-        grep -Fq 'Check status: last_exit=1 metric=checked-4' "$TASK/prompt-5"
         grep -Fq '"invocation": 1,' "$TASK/ledger.jsonl"
         if grep -Eq '"(budget|stall)"' "$TASK/ledger.jsonl"; then
             echo 'FAIL: runner policy leaked into the ledger' >&2; exit 1
@@ -266,22 +186,7 @@ check_launcher() {
             fi
         done
     done
-    for limit in 5 10; do
-        rm -f "$TASK/calls" "$TASK/ledger.jsonl"
-        SWE_LOOP_CHECK_CMD='test "$SWE_LOOP_ITER" -eq 3' \
-            "${launcher[@]}" "$TASK_NAME" "$limit" bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-        check_report 3 "$limit" check_passed 0
-        rm "$TASK/STOP.md"
-    done
-    echo "PASS $name: budgets 5 and 10 give identical first five prompts and both stop on success at three"
-
-    SWE_LOOP_CHECK_CMD='printf "Controller paused\n" > "$SWE_LOOP_TASK_DIR/STOP.md"; exit 0' \
-        "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 4 stop_file 0
-    grep -Fxq 'Controller paused' "$TASK/STOP.md"
-    tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"stop_file": true'
-    rm "$TASK/STOP.md"
-    echo "PASS $name: STOP during a check is preserved"
+    echo "PASS $name: budgets 5 and 10 give identical first five prompts"
 
     check_adapters "${launcher[@]}"
     echo "PASS $name: agent shorthand, prefixed commands, native args, copilot --yolo guard, and auto Claude hook wiring"

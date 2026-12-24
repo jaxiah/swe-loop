@@ -334,24 +334,6 @@ class UnifiedHookTests(unittest.TestCase):
         self.assertEqual(out["decision"], "block")
         self.assertIn("progress/", out["reason"])
 
-    def test_run_check_timeout_and_last_check_log(self) -> None:
-        log_path = self.task / "logs" / "last-check.log"
-        fail_cmd = f'"{sys.executable}" -c "import sys; print(\'traceback line 1\'); print(\'SWE_LOOP_METRIC=1/5\'); sys.exit(1)"'
-        fail_res = loop.run_check(fail_cmd, self.checkout, os.environ.copy(), timeout_s=10, log_path=log_path)
-        self.assertEqual(fail_res.exit_code, 1)
-        self.assertEqual(fail_res.metric, "1/5")
-        self.assertIn("traceback line 1", log_path.read_text(encoding="utf-8"))
-
-        hang_cmd = f'"{sys.executable}" -c "import time; time.sleep(30)"'
-        t0 = time.monotonic()
-        result = loop.run_check(hang_cmd, self.checkout, os.environ.copy(), timeout_s=1, log_path=log_path)
-        elapsed = time.monotonic() - t0
-        self.assertEqual(result.exit_code, 124)
-        self.assertEqual(result.metric, "check_timeout(1s)")
-        self.assertEqual(result.summary, "")
-        self.assertLess(elapsed, 10.0)
-        self.assertIn("check_timeout(1s)", log_path.read_text(encoding="utf-8"))
-
     def test_interrupt_kills_child_tree_and_records_ledger(self) -> None:
         from unittest import mock
 
@@ -359,10 +341,6 @@ class UnifiedHookTests(unittest.TestCase):
         real_popen = subprocess.Popen
 
         class InterruptingPopen(real_popen):
-            def communicate(self, *args, **kwargs):
-                time.sleep(0.1)
-                raise KeyboardInterrupt()
-
             def wait(self, *args, **kwargs):
                 if kwargs.get("timeout") is None:
                     time.sleep(0.1)
@@ -377,18 +355,9 @@ class UnifiedHookTests(unittest.TestCase):
             spawned.append(proc)
             return proc
 
-        hang_cmd = f'"{sys.executable}" -c "import time; time.sleep(30)"'
-        with mock.patch.object(loop.subprocess, "Popen", popen_factory):
-            with self.assertRaises(KeyboardInterrupt):
-                loop.run_check(hang_cmd, self.checkout, os.environ.copy(), timeout_s=10)
-        self.assertEqual(len(spawned), 1)
-        self.assertIsNotNone(spawned[0].poll())
-
         # Interrupting main() during a child session kills the child and records reason=interrupted
-        spawned.clear()
         orig_file = loop.__file__
         orig_argv = list(sys.argv)
-        saved_check = os.environ.pop("SWE_LOOP_CHECK_CMD", None)
         saved_timeout = os.environ.pop("SWE_LOOP_ITER_TIMEOUT_S", None)
         try:
             loop.__file__ = str(self.shared / "loop.py")
@@ -405,8 +374,6 @@ class UnifiedHookTests(unittest.TestCase):
         finally:
             loop.__file__ = orig_file
             sys.argv = orig_argv
-            if saved_check is not None:
-                os.environ["SWE_LOOP_CHECK_CMD"] = saved_check
             if saved_timeout is not None:
                 os.environ["SWE_LOOP_ITER_TIMEOUT_S"] = saved_timeout
 
@@ -533,34 +500,33 @@ class UnifiedHookTests(unittest.TestCase):
         self.assertEqual(ledger[1]["verify_verdict"], "accept")
         self.assertEqual(ledger[1]["reason"], "verified_done")
 
-    def test_stop_verifier_deterministic_check_reject_and_reject_limit(self) -> None:
+    def test_stop_verifier_reject_limit(self) -> None:
         calls_file = self.task / "logs" / "calls.jsonl"
-        mock_agent = self.checkout / "mock_always_stop.py"
+        mock_agent = self.checkout / "mock_always_reject.py"
         mock_agent.write_text(
-            "import json, os, pathlib, sys\n"
+            "import json, os, pathlib, re, sys\n"
             "prompt = sys.argv[-1]\n"
             f"p = pathlib.Path({str(calls_file)!r})\n"
             "p.parent.mkdir(parents=True, exist_ok=True)\n"
-            "role = 'verifier' if prompt.startswith('Verification role: verifier') else 'executor'\n"
-            "with p.open('a', encoding='utf-8') as f: f.write(json.dumps(role) + '\\n')\n"
-            "if role == 'executor':\n"
+            "if prompt.startswith('Verification role: verifier'):\n"
+            "    m = re.search(r'^Report file: (.+)$', prompt, re.M)\n"
+            "    pathlib.Path(m.group(1).strip()).write_text('VERDICT: REJECT\\nStill missing AC-01.\\n', encoding='utf-8')\n"
+            "    role = 'verifier'\n"
+            "else:\n"
             "    task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
-            "    (task / 'STOP.md').write_text('Status: done\\nClaimed complete.\\n', encoding='utf-8')\n",
+            "    (task / 'STOP.md').write_text('Status: done\\nClaimed complete.\\n', encoding='utf-8')\n"
+            "    role = 'executor'\n"
+            "with p.open('a', encoding='utf-8') as f: f.write(json.dumps(role) + '\\n')\n",
             encoding="utf-8",
         )
-        fail_check = self.checkout / "fail_check.py"
-        fail_check.write_text("import sys; print('SWE_LOOP_METRIC=0/2'); sys.exit(1)\n", encoding="utf-8")
 
-        res = self._run_loop_subproc(
-            [self.task.name, "5", sys.executable, str(mock_agent)],
-            extra_env={"SWE_LOOP_CHECK_CMD": f'"{sys.executable}" "{fail_check}"'},
-        )
+        res = self._run_loop_subproc([self.task.name, "5", sys.executable, str(mock_agent)])
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("reason=verify_reject_limit", res.stderr)
         self.assertTrue((self.task / "STOP.md").is_file())
         roles = [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines()]
-        # 2 rejections allowed + 3rd hits reject limit; zero verifier LLM calls spent
-        self.assertEqual(roles, ["executor", "executor", "executor"])
+        # 2 rejections allowed + 3rd hits reject limit without burning remaining budget
+        self.assertEqual(roles, ["executor", "verifier", "executor", "verifier", "executor", "verifier"])
         self.assertEqual(len(list((self.task / "logs").glob("rejected-stop-*.md"))), 2)
 
     def test_stop_verifier_respects_blocked_dirty_worktree_and_disable_flag(self) -> None:

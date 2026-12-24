@@ -9,13 +9,13 @@ You are a fresh coding-agent session working on one task from the project checko
 | `instructions/` | Read-only (Human/Planner) | Authorized goal (`01-goal.md`) and numbered follow-ups (`02-...`) | Never edit or delete |
 | `progress/` | Executor | One uniquely named, factual handoff checkpoint per session (revision, changes, verified cases, open gaps, smallest replay cmd) | No speculation or raw log dumps |
 | `notes/` | Executor (optional) | Short, durable reusable findings (root causes, invariants, how to verify) so later sessions skip re-investigation | Do not duplicate `progress/`; skip if nothing reusable was learned |
-| `logs/` | Auto / disposable | Raw command logs and temp scripts (`loop.py` also writes `last-check.log` and `verify-*.md` here) | Never treat as a durable handoff |
+| `logs/` | Auto / disposable | Raw command logs and temp scripts (`loop.py` also writes `verify-*.md` and `rejected-stop-*.md` here) | Never treat as a durable handoff |
 | `STOP.md` | Executor or Human | `Status: done` (all ACs verified) or `Status: blocked` (blocking decision/infeasibility with evidence & options) | Never remove an existing `STOP.md` |
 
 ## 1. Recover context
 
 - Read `Shared workspace/{env.md,project.md}` if present (follow links into `knowledge/` only for subsystems you touch). Task `instructions/` override shared files on conflict.
-- Read all files in `instructions/`, any `Check status` / `Verification feedback` lines in the prompt (plus `logs/last-check.log` or referenced verifier reports), relevant `notes/`, and the latest `progress/` checkpoint. Inspect the real codebase; do not replay stale history.
+- Read all files in `instructions/`, any `Verification feedback` line in the prompt (plus the referenced verifier report), relevant `notes/`, and the latest `progress/` checkpoint. Inspect the real codebase; do not replay stale history.
 
 ## 2. Work and verify
 

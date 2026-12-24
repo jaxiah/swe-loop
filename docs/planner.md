@@ -16,7 +16,7 @@ Control Plane and Execution Plane communicate asynchronously through task files�
 Before writing `instructions/01-goal.md`, align with the human on:
 
 - **Testing seams:** 1–2 highest-level black-box entry points (CLI command, HTTP endpoint, PTY replay, etc.) matching human expectations.
-- **Verification split:** Separate a **Fast loop (≤60s)** for frequent edit-test cycles from the **Full check** (end-to-end acceptance gate, optionally run via `SWE_LOOP_CHECK_CMD`).
+- **Verification split:** Separate a **Fast loop (≤60s)** for frequent edit-test cycles from the **Full check** (end-to-end acceptance gate run by executor before stopping and independently by the stop verifier).
 - **Task mode:** Delivery (default: binary PASS/FAIL ACs and clear `Done When`) or Exploration/Optimization (reproducible baseline, hypotheses, resource boundaries, falsification/stop rules).
 
 ## 3. Bootstrap `.swe-loop/` and shared context
@@ -53,7 +53,7 @@ Test external behavior, not implementation details. Every criterion must be bina
 | AC-03 | <compatibility / non-regression> | <baseline command> | <exact pass condition> |
 
 - **Fast loop (≤60s):** `<command>` (plus pointer to prior-art tests in the repo).
-- **Full check:** `<command>` (and whether the launcher runs it via `SWE_LOOP_CHECK_CMD`).
+- **Full check:** `<command>` (run before claiming completion and independently by the stop verifier).
 - **Independent review:** Describe held-out or review-only checks at the dimension level without exposing held-out fixtures.
 
 ## Design & Contract Decisions
@@ -81,13 +81,13 @@ Test external behavior, not implementation details. Every criterion must be bina
 
 Present a concise review brief (~10 lines) and wait for human approval before running:
 - Goal & milestone boundary, AC summary (`fast` / `full`), and key `Out of Scope` exclusions
-- Backend, model, effort, permission mode (`--yolo` only if authorized), finite budget `N`, and recommended guardrails (see [README.md](../README.md) for all env vars: `SWE_LOOP_CHECK_CMD`, `SWE_LOOP_MAX_STALL`, `SWE_LOOP_ITER_TIMEOUT_S`, automatic stop verifier via `verify.md`, and `hook.py`)
+- Backend, model, effort, permission mode (`--yolo` only if authorized), finite budget `N`, optional `SWE_LOOP_ITER_TIMEOUT_S`, plus automatic stop verifier (`verify.md`) and `hook.py`
 - Exact launch command (`bash .swe-loop/loop.sh ...` or `pwsh -NoProfile -File .swe-loop/loop.ps1 ...`)
 
 ## 6. Review asynchronously, steer, and distill
 
 - **Mid-run steering:** Writing a new numbered `instructions/0N-*.md` or `STOP.md` triggers `hook.py` reminders at the executor's next tool return. Apply major direction pivots at a stopped boundary.
-- **Independent review:** Inspect `ledger.jsonl`, `STOP.md`, `logs/verify-*.md` / `logs/rejected-stop-*.md`, `logs/last-check.log`, `progress/`, `notes/`, and actual git diffs/artifacts. Never accept solely on self-reported completion or exit code; replay the normal user-facing entry point and check edge/interaction cases.
+- **Independent review:** Inspect `ledger.jsonl`, `STOP.md`, `logs/verify-*.md` / `logs/rejected-stop-*.md`, `progress/`, `notes/`, and actual git diffs/artifacts. Never accept solely on self-reported completion or exit code; replay the normal user-facing entry point and check edge/interaction cases.
 - **Resuming:** Track spent launches against total human authorization (including interrupted runs). Remove `STOP.md` and start a new finite batch only after resolving the stop reason, confirming prior processes have exited, and obtaining human authorization. Keep merges, pushes, and destructive/external actions explicitly human-authorized.
 - **Distill after closing:** Promote durable machine/verification quirks into `.swe-loop/env.md` and architectural facts into `.swe-loop/project.md` (or `.swe-loop/knowledge/`) so subsequent serial tasks benefit without context bloat.
 
