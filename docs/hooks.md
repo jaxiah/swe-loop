@@ -1,66 +1,32 @@
 # Project-local lifecycle hooks (Claude Code, Codex CLI, GitHub Copilot CLI)
 
-`templates/hook.py` (copied into `<checkout>/.swe-loop/hook.py`) provides a single project-local lifecycle hook script for Claude Code, Codex CLI, and GitHub Copilot CLI. It never modifies user-level global hook configurations (`~/.claude/`, `~/.codex/`, `~/.copilot/`), and stays completely silent (`exit 0`) outside `swe-loop` invocations when `SWE_LOOP_TASK_DIR` is not set.
+`templates/hook.py` (copied into `<checkout>/.swe-loop/hook.py`) is a single project-local lifecycle hook for Claude Code, Codex CLI, and GitHub Copilot CLI. It never touches user-level global hooks (`~/.claude/`, `~/.codex/`, `~/.copilot/`) and stays completely silent (`exit 0`) outside `swe-loop` executor sessions (including interactive Planners and stop-boundary Verifiers).
 
-## What the hook enforces
+## What it enforces (executor runs only)
 
-1. **Protected paths & authority (`PreToolUse` / `preToolUse`)**:
-   - Blocks execution agents from modifying human/Planner-owned files (`<task>/instructions/**`, `<task>/check.{py,sh,ps1}`, shared `loop.*`, `hook.py`).
-   - Blocks unauthorized `git push`, `git merge`, and `git reset --hard` (opt out via `SWE_LOOP_ALLOW_GIT_PUSH=1`).
-   - Blocks new shell commands once `<task>/STOP.md` is present, while still allowing file reads and writing a final checkpoint in `progress/`.
-2. **Async state-change & soft time-limit reminders (`PostToolUse` / `postToolUse`)**:
-   - Watches `instructions/**` and `STOP.md` and injects a reminder on the next tool return whenever they change.
-   - Emits a one-time wrap-up reminder once `SWE_LOOP_ITER_SOFT_LIMIT_S` elapses from `SWE_LOOP_SESSION_STARTED`.
-   - Records lightweight `tool_calls`, `hook_blocks`, `hook_notices`, and `stop_bounces` counters that `loop.py` appends to `<task>/ledger.jsonl` (non-zero guard counters only).
-3. **Missing-checkpoint guard (`Stop`, Claude Code & Codex CLI)**:
-   - If the session modified repository code outside `.swe-loop/` (including uncommitted edits, staged changes, or new local commits on `HEAD`) without creating or updating a file in `<task>/progress/`, blocks exit **at most once** to ask for a brief handoff checkpoint (never loops infinitely).
+1. **Protected files & authority (`PreToolUse` / `preToolUse`)**:
+   - Blocks edits/shell writes to `<task>/instructions/**`, `<task>/check.{py,sh,ps1}`, `<task>/{loop,verify}.md`, and shared `loop.*`, `verify.md`, `hook.py`.
+   - Blocks `git push`, `git merge`, and `git reset --hard` unless `SWE_LOOP_ALLOW_GIT_PUSH=1`.
+   - Blocks new shell commands once `<task>/STOP.md` exists (still allows file reads and writing `progress/`), recording `stop_guard_blocks` so `loop.py` treats mid-run external stops fail-closed.
+2. **Async reminders & stats (`PostToolUse` / `postToolUse`)**:
+   - Watches `instructions/**` and `STOP.md` and injects a reminder on the next tool return when they change.
+   - Emits a one-time wrap-up reminder after `SWE_LOOP_ITER_SOFT_LIMIT_S` seconds from `SWE_LOOP_SESSION_STARTED`.
+   - Records `tool_calls` and non-zero guard counters for `ledger.jsonl`.
+3. **Checkpoint nudge (`Stop`, Claude Code & Codex CLI)**:
+   - If repository code outside `.swe-loop/` changed (working tree or `HEAD`) without updating `<task>/progress/`, blocks exit **at most once** to request a brief handoff checkpoint.
 
-## Per-backend project setup
+## Project-local setup
 
-### Claude Code (automatic)
+- **Claude Code (automatic)**: `loop.py` generates a temporary `--settings` file for each executor batch and removes it on exit (opt out via `SWE_LOOP_DISABLE_HOOKS=1`). Verifier runs never receive this `--settings` file.
+- **Codex CLI**: run `python -B .swe-loop/hook.py init codex` from `<checkout>` (generates `.codex/hooks.json` with absolute Python/hook paths), exclude it in `.git/info/exclude`, and trust it in Codex.
+- **GitHub Copilot CLI**: run `python -B .swe-loop/hook.py init copilot` from `<checkout>` (generates `.github/hooks/swe-loop.json`, fail-open on internal hook errors) and exclude it in `.git/info/exclude`.
 
-When `.swe-loop/hook.py` sits beside `.swe-loop/loop.py`, `loop.py` automatically generates a temporary `--settings` file for each Claude Code batch and removes it on exit. Set `SWE_LOOP_DISABLE_HOOKS=1` to disable automatic wiring.
-
-To generate a static config manually:
-
-```sh
-python -B .swe-loop/hook.py init claude --out -
-```
-
-### Codex CLI (project-local `.codex/hooks.json`)
-
-Generate the project-local config from the checkout root using the Python environment that will run the hook.
-
-```sh
-# Linux and macOS
-python3 -B .swe-loop/hook.py init codex
-
-# Windows
-python -B .swe-loop/hook.py init codex
-```
-
-The config records the absolute interpreter and hook script paths so Codex can start from a subdirectory. Regenerate it if either path moves.
-
-Add `.codex/hooks.json` to `.git/info/exclude` if untracked, and trust it in Codex (or pass `--dangerously-bypass-hook-trust` only in vetted automated runs).
-
-### GitHub Copilot CLI (project-local `.github/hooks/swe-loop.json`)
-
-Generate the project-local config from the checkout root:
-
-```sh
-python -B .swe-loop/hook.py init copilot
-```
-
-Add `.github/hooks/swe-loop.json` to `.git/info/exclude` if untracked. The generated file provides both `bash` and `powershell` commands and fails open on unexpected internal hook errors so Copilot's fail-closed `preToolUse` never locks out normal work due to a hook bug.
-
-## Environment variables
+## Hook environment variables
 
 | Variable | Set by | Purpose |
 | --- | --- | --- |
-| `SWE_LOOP_TASK_DIR` | `loop.py` (auto) | Absolute path of the active task directory; gates hook activation so normal interactive sessions stay untouched. |
-| `SWE_LOOP_SHARED_DIR` | `loop.py` (auto) | Absolute path of `<checkout>/.swe-loop/`; used to locate protected shared files (`loop.*`, `hook.py`). |
-| `SWE_LOOP_SESSION_STARTED` | `loop.py` (auto) | Unix timestamp when the current fresh iteration launched; anchor for soft time-limit checks. |
-| `SWE_LOOP_JOURNAL_DIR` | `loop.py` (auto) | Per-invocation private temp directory for hook state, dedupe receipts, and `tool_calls` stats. |
-| `SWE_LOOP_ITER_SOFT_LIMIT_S` | User / Planner (optional) | Positive seconds after `SWE_LOOP_SESSION_STARTED` to inject a one-time wrap-up reminder (e.g., ~80% of `SWE_LOOP_ITER_TIMEOUT_S`). |
-| `SWE_LOOP_ALLOW_GIT_PUSH` | User / Planner (optional) | Set `1` to disable the `git push`/`merge`/`reset --hard` pre-tool guard. |
-| `SWE_LOOP_DISABLE_HOOKS` | User / Planner (optional) | Set `1` to stop `loop.py` from auto-wiring `--settings` for Claude Code. |
+| `SWE_LOOP_TASK_DIR` / `SWE_LOOP_SHARED_DIR` | `loop.py` (auto) | Active task and `.swe-loop/` paths; gates hook activation. |
+| `SWE_LOOP_SESSION_STARTED` / `SWE_LOOP_JOURNAL_DIR` | `loop.py` (auto) | Iteration start epoch and private per-run hook state/stats directory. |
+| `SWE_LOOP_HOOK_BYPASS` | `loop.py` (auto for Verifier) | Set `1` to force `hook.py` silent (`exit 0`) during verifier invocations. |
+| `SWE_LOOP_ITER_SOFT_LIMIT_S` | User / Planner | Optional soft wrap-up reminder threshold in seconds. |
+| `SWE_LOOP_ALLOW_GIT_PUSH` / `SWE_LOOP_DISABLE_HOOKS` | User / Planner | Set `1` to allow dangerous git commands or disable auto Claude `--settings`. |

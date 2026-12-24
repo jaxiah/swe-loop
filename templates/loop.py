@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 
 
 USAGE = (
@@ -23,31 +24,64 @@ USAGE = (
     "       (or via loop.sh / loop.ps1)"
 )
 POS_INT_RE = re.compile(r"^[1-9][0-9]*$")
-EPOCH_RE = re.compile(r"^[1-9][0-9]{0,9}$")
 EFFORT_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 FAMILY_RE = re.compile(r"(?:^|-)(codex|claude|copilot)$")
+STOP_STATUS_RE = re.compile(r"^\s*(?:\*\*)?status(?:\*\*)?\s*:\s*([a-z0-9_-]+)\b", re.IGNORECASE)
+VERDICT_RE = re.compile(
+    r"^\s*(?:[#>*_` -]*)(?:\*\*)?verdict(?:\*\*)?\s*:\s*(accept|reject|escalate)\b",
+    re.IGNORECASE,
+)
 DEFAULT_CHECK_TIMEOUT_S = 300
-DEFAULT_NOTIFY_TIMEOUT_S = 30
+MAX_STOP_REJECTS = 2
+HOOK_ENV_VARS = {
+    "SWE_LOOP_TASK_DIR",
+    "SWE_LOOP_SHARED_DIR",
+    "SWE_LOOP_SESSION_STARTED",
+    "SWE_LOOP_JOURNAL_DIR",
+    "SWE_LOOP_HOOK_BYPASS",
+}
 RUNNER_ONLY_ENV = {
     "SWE_LOOP_BASH_EXE",
     "SWE_LOOP_BUDGET",
     "SWE_LOOP_CHECK_CMD",
     "SWE_LOOP_CHECK_TIMEOUT_S",
-    "SWE_LOOP_CODEX_EXE",
-    "SWE_LOOP_CODEX_REMOTE",
-    "SWE_LOOP_CODEX_THREAD",
-    "SWE_LOOP_DEADLINE",
     "SWE_LOOP_DISABLE_HOOKS",
-    "SWE_LOOP_EARLY_EXIT_WARN_S",
+    "SWE_LOOP_DISABLE_VERIFY",
     "SWE_LOOP_ITER",
     "SWE_LOOP_ITER_TIMEOUT_S",
     "SWE_LOOP_MAX_STALL",
-    "SWE_LOOP_NOT_BEFORE",
-    "SWE_LOOP_NOTIFY_CMD",
     "SWE_LOOP_PS_ENGINE",
     "SWE_LOOP_STOP_ON_CHECK_PASS",
-    "SWE_LOOP_TOTAL_BUDGET",
 }
+
+
+class TaskLockedError(RuntimeError):
+    pass
+
+
+class CheckResult(NamedTuple):
+    exit_code: int
+    metric: str
+    summary: str = ""
+
+
+class RunResult(NamedTuple):
+    exit_code: int
+    elapsed_s: int
+    timed_out: bool
+    interrupted_code: int | None
+
+
+class StopAction(NamedTuple):
+    outcome: str  # "continue" | "stop" | "interrupted"
+    exit_code: int = 0
+    feedback: str | None = None
+
+
+class LoopInterrupted(BaseException):
+    def __init__(self, exit_code: int) -> None:
+        super().__init__(exit_code)
+        self.exit_code = exit_code
 
 
 def eprint(msg: str) -> None:
@@ -66,19 +100,18 @@ def detect_family(agent: str) -> str | None:
     return match.group(1) if match else None
 
 
-def parse_positive_int(env_name: str, pattern: re.Pattern[str] = POS_INT_RE) -> int | None:
+def parse_positive_int(env_name: str) -> int | None:
     raw = os.environ.get(env_name, "")
     if not raw:
         return None
-    if not pattern.match(raw):
+    if not POS_INT_RE.match(raw):
         eprint(f"[swe-loop] invalid {env_name}: {raw}")
         raise SystemExit(2)
     return int(raw)
 
 
 def resolve_task(task_arg: str, shared_dir: Path, checkout: Path) -> Path:
-    candidates = [Path(task_arg), shared_dir / task_arg]
-    for candidate in candidates:
+    for candidate in (Path(task_arg), shared_dir / task_arg):
         if candidate.is_dir():
             resolved = candidate.resolve()
             if resolved == shared_dir or resolved == checkout:
@@ -106,6 +139,63 @@ def is_shebang_script(path: Path) -> bool:
             return stream.read(2) == b"#!"
     except OSError:
         return False
+
+
+def parse_backend_args(agent: str, raw_args: list[str]) -> tuple[str | None, bool, bool, list[str]]:
+    """Parse shorthand/--yolo/--raw backend args into (family, shorthand, raw_mode, mapped_args)."""
+    family = detect_family(agent)
+    backend_args = list(raw_args)
+    first = backend_args[0] if backend_args else ""
+    yolo: str | None = None
+
+    if family and first == "--yolo":
+        if family == "codex":
+            yolo = "--yolo"
+        elif family == "claude":
+            yolo = "--dangerously-skip-permissions"
+        else:
+            usage()
+        backend_args = backend_args[1:]
+        first = backend_args[0] if backend_args else ""
+        if (first.startswith("-") and len(first) > 1 and first != "--") or (
+            family == "codex" and first in ("exec", "e")
+        ):
+            usage()
+
+    if family and first == "--raw":
+        return family, False, True, backend_args[1:]
+
+    if family and (not (first.startswith("-") and len(first) > 1) or first == "--") and not (
+        family == "codex" and first in ("exec", "e")
+    ):
+        sep = backend_args.index("--") if "--" in backend_args else len(backend_args)
+        if sep > 2:
+            usage()
+        model = backend_args[0] if sep >= 1 else ""
+        effort = backend_args[1] if sep >= 2 else ""
+        if effort and not EFFORT_RE.match(effort):
+            usage()
+        extra = backend_args[sep + 1:] if sep < len(backend_args) else []
+        mapped: list[str] = []
+        if family == "codex":
+            mapped.append("exec")
+        if yolo:
+            mapped.append(yolo)
+        if model and model != "-":
+            mapped.extend(["--model", model])
+        if effort:
+            if family == "codex":
+                mapped.extend(["-c", f"model_reasoning_effort={effort}"])
+            elif family == "claude":
+                mapped.extend(["--effort", effort])
+            elif family == "copilot":
+                mapped.extend(["--reasoning-effort", effort])
+        mapped.extend(extra)
+        if family != "codex":
+            mapped.append("-p")
+        return family, True, False, mapped
+
+    return family, False, False, backend_args
 
 
 def build_command(
@@ -152,12 +242,50 @@ def build_command(
     return [executable, *argv], None, extra_env
 
 
+@contextlib.contextmanager
+def task_lock(lock_path: Path) -> Iterator[None]:
+    """Non-blocking advisory lock per task, released by the OS on process exit."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as stream:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() == 0:
+            stream.write(b"0")
+            stream.flush()
+        locked = False
+        try:
+            stream.seek(0)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except OSError as exc:
+                raise TaskLockedError(f"Task lock busy: {lock_path}") from exc
+            yield
+        finally:
+            if locked:
+                try:
+                    stream.seek(0)
+                    if os.name == "nt":
+                        import msvcrt
+                        msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+
+
 def kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
     if proc.poll() is not None:
         return
     if os.name == "nt":
         subprocess.run(
             ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
@@ -182,18 +310,6 @@ def kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
         pass
 
 
-class CheckResult(NamedTuple):
-    exit_code: int
-    metric: str
-    summary: str = ""
-
-
-class LoopInterrupted(BaseException):
-    def __init__(self, exit_code: int) -> None:
-        super().__init__(exit_code)
-        self.exit_code = exit_code
-
-
 def write_text_atomic(path: Path, content: str) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -202,6 +318,51 @@ def write_text_atomic(path: Path, content: str) -> None:
         tmp.replace(path)
     except OSError:
         pass
+
+
+def run_agent_subprocess(
+    cmd: list[str],
+    checkout: Path,
+    env: dict[str, str],
+    stdin_bytes: bytes | None,
+    timeout_s: int | None,
+) -> RunResult:
+    """Run an agent CLI without inheriting an open parent stdin pipe."""
+    start_mono = time.monotonic()
+    timed_out = False
+    interrupted_code: int | None = None
+    code = 0
+
+    with contextlib.ExitStack() as stack:
+        if stdin_bytes is not None:
+            # Feed prompts from a temporary file so large prompts never deadlock on pipe buffers.
+            stdin_handle = stack.enter_context(tempfile.TemporaryFile())
+            stdin_handle.write(stdin_bytes)
+            stdin_handle.flush()
+            stdin_handle.seek(0)
+            stdin_arg: object = stdin_handle
+        else:
+            stdin_arg = subprocess.DEVNULL
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(checkout),
+            env=env,
+            stdin=stdin_arg,  # type: ignore[arg-type]
+            start_new_session=(os.name != "nt"),
+        )
+        try:
+            code = proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            kill_process_tree(proc)
+            code = 124
+        except (KeyboardInterrupt, LoopInterrupted) as exc:
+            interrupted_code = exc.exit_code if isinstance(exc, LoopInterrupted) else 130
+            kill_process_tree(proc)
+            code = interrupted_code
+
+    return RunResult(code, int(time.monotonic() - start_mono), timed_out, interrupted_code)
 
 
 def run_check(
@@ -228,6 +389,7 @@ def run_check(
         cwd=str(checkout),
         env=env,
         shell=use_shell,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         start_new_session=(os.name != "nt"),
@@ -268,9 +430,7 @@ def run_check(
                 last_nonempty = trimmed
                 if trimmed.startswith("SWE_LOOP_METRIC="):
                     metric = trimmed[len("SWE_LOOP_METRIC="):].strip()
-    if not metric:
-        metric = last_nonempty
-    return CheckResult(proc.returncode, metric[:200], summary[:200])
+    return CheckResult(proc.returncode, (metric or last_nonempty)[:200], summary[:200])
 
 
 def make_claude_hook_settings(hook_py: Path) -> Path:
@@ -322,418 +482,252 @@ def read_last_check(ledger_path: Path) -> CheckResult | None:
     return last_check
 
 
-def count_ledger_invocations(ledger_path: Path) -> int:
-    count = 0
-    try:
-        with ledger_path.open(encoding="utf-8", errors="replace") as stream:
-            for line in stream:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(entry, dict) and isinstance(entry.get("invocation"), int):
-                    count += 1
-    except FileNotFoundError:
-        pass
-    return count
-
-
-def file_sha256(path: Path) -> str:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return ""
-
-
-def read_text_preview(path: Path, limit: int = 400) -> str:
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        return ""
-    if len(text) <= limit:
-        return text
-    return text[:limit].rstrip() + "..."
-
-
-def list_rel_files(directory: Path) -> list[str]:
-    if not directory.is_dir():
-        return []
-    result: list[str] = []
-    for path in directory.rglob("*"):
-        if path.is_file():
-            try:
-                result.append(path.relative_to(directory).as_posix())
-            except ValueError:
-                pass
-    return sorted(result)
-
-
-def latest_file_in(directory: Path) -> Path | None:
-    if not directory.is_dir():
+def resolve_verify_protocol(task: Path, shared_dir: Path) -> Path | None:
+    if os.environ.get("SWE_LOOP_DISABLE_VERIFY") == "1":
         return None
-    best: Path | None = None
-    best_key: tuple[int, str] | None = None
-    for path in directory.rglob("*"):
-        if not path.is_file():
-            continue
-        try:
-            key = (path.stat().st_mtime_ns, path.as_posix())
-        except OSError:
-            continue
-        if best_key is None or key > best_key:
-            best_key = key
-            best = path
-    return best
-
-
-def resolve_codex_executable(explicit: str = "") -> str | None:
-    if explicit:
-        candidate = Path(explicit)
+    for candidate in (task / "verify.md", shared_dir / "verify.md"):
         if candidate.is_file():
-            return str(candidate.resolve())
-        found = shutil.which(explicit)
-        if found:
-            return str(Path(found).resolve())
-        return None
-    found = shutil.which("codex")
-    if not found:
-        return None
-    resolved = Path(found).resolve()
-    if os.name == "nt" and resolved.suffix.lower() in (".cmd", ".bat"):
-        ps1_sibling = resolved.with_suffix(".ps1")
-        if ps1_sibling.is_file():
-            return str(ps1_sibling)
-    return str(resolved)
+            return candidate
+    return None
 
 
-def run_tool_command(
-    executable: str,
-    args: list[str],
-    checkout: Path,
-    env: dict[str, str],
-    timeout_s: int = DEFAULT_NOTIFY_TIMEOUT_S,
-) -> tuple[int, str]:
-    path = Path(executable)
-    suffix = path.suffix.lower()
-    run_env = dict(env)
-    if suffix == ".ps1":
-        ps_engine = os.environ.get("SWE_LOOP_PS_ENGINE") or shutil.which("pwsh") or shutil.which("powershell.exe") or "powershell.exe"
-        # Forward argv via JSON env so multiline messages never get mangled by Windows shells.
-        run_env["SWE_LOOP_SHIM_INVOCATION"] = json.dumps([executable, *args])
-        shim = (
-            "$invocation = ConvertFrom-Json -InputObject $env:SWE_LOOP_SHIM_INVOCATION; "
-            "Remove-Item Env:SWE_LOOP_SHIM_INVOCATION; "
-            "$backend = $invocation[0]; "
-            "$forward = @($invocation | Select-Object -Skip 1); "
-            "& $backend @forward; "
-            "if (!$?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
-        )
-        argv: list[str] = [ps_engine, "-NoProfile", "-Command", shim]
-    elif os.name == "nt" and (suffix == ".sh" or (suffix not in (".exe", ".com", ".cmd", ".bat") and is_shebang_script(path))):
-        bash_exe = os.environ.get("SWE_LOOP_BASH_EXE") or shutil.which("bash") or "bash"
-        argv = [bash_exe, path.as_posix(), *args]
-    else:
-        argv = [executable, *args]
-
-    proc = subprocess.Popen(
-        argv,
-        cwd=str(checkout),
-        env=run_env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=(os.name != "nt"),
-    )
+def should_verify_stop(stop_file: Path, stop_guard_blocks: int) -> tuple[bool, str]:
+    """Fail-closed classification: verify only executor-claimed completions."""
+    if stop_guard_blocks > 0:
+        return False, "external_stop"
     try:
-        stdout_bytes, _ = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        kill_process_tree(proc)
-        if proc.stdout is not None:
-            try:
-                proc.stdout.close()
-            except OSError:
-                pass
-        return 124, f"timeout({timeout_s}s)"
-    output = (stdout_bytes or b"").decode("utf-8", errors="replace").strip()
-    return proc.returncode, output[:400]
+        text = stop_file.read_text(encoding="utf-8", errors="replace")[:2048]
+    except OSError:
+        return False, "unreadable_stop"
+    nonempty = [line.strip() for line in text.splitlines() if line.strip()]
+    if not nonempty:
+        return False, "empty_stop"
+    if nonempty[0].startswith("# Stopped by swe-loop:"):
+        return False, "launcher_stop"
+    for line in nonempty[:5]:
+        match = STOP_STATUS_RE.match(line)
+        if match:
+            status = match.group(1).lower()
+            if status in ("blocked", "pause", "paused", "human", "human_pause", "abort", "aborted"):
+                return False, f"status_{status}"
+            if status in ("done", "complete", "completed", "ready"):
+                return True, "status_done"
+    return True, "claimed_done"
 
 
-def dispatch_codex_queue(
-    thread: str,
-    message: str,
-    checkout: Path,
-    codex_exe: str = "",
-    remote: str = "",
-) -> dict[str, object]:
-    executable = resolve_codex_executable(codex_exe)
-    if not executable:
-        return {"ok": False, "exit": 127, "detail": f"codex executable not found: {codex_exe or 'codex'}"}
-    args = ["queue", "--thread", thread, "--message", message]
-    if remote:
-        args.extend(["--remote", remote])
-    env = {k: v for k, v in os.environ.items() if k not in RUNNER_ONLY_ENV}
-    rc, detail = run_tool_command(executable, args, checkout, env, timeout_s=DEFAULT_NOTIFY_TIMEOUT_S)
-    return {"ok": rc == 0, "exit": rc, "detail": detail}
-
-
-def dispatch_notify_cmd(
-    notify_cmd: str,
-    checkout: Path,
-    extra_env: dict[str, str],
-) -> dict[str, object]:
-    env = {k: v for k, v in os.environ.items() if k not in RUNNER_ONLY_ENV}
-    env.update(extra_env)
-    ps_engine = os.environ.get("SWE_LOOP_PS_ENGINE")
-    bash_exe = os.environ.get("SWE_LOOP_BASH_EXE")
-    if ps_engine:
-        cmd: list[str] | str = [ps_engine, "-NoProfile", "-Command", notify_cmd]
-        use_shell = False
-    elif bash_exe:
-        cmd = [bash_exe, "-c", notify_cmd]
-        use_shell = False
-    else:
-        cmd = notify_cmd
-        use_shell = True
-
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(checkout),
-        env=env,
-        shell=use_shell,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=(os.name != "nt"),
-    )
+def parse_verify_verdict(report_path: Path) -> tuple[str | None, str]:
+    if not report_path.is_file():
+        return None, "missing_report"
     try:
-        stdout_bytes, _ = proc.communicate(timeout=DEFAULT_NOTIFY_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        kill_process_tree(proc)
-        if proc.stdout is not None:
-            try:
-                proc.stdout.close()
-            except OSError:
-                pass
-        return {"ok": False, "exit": 124, "detail": f"timeout({DEFAULT_NOTIFY_TIMEOUT_S}s)"}
-    detail = (stdout_bytes or b"").decode("utf-8", errors="replace").strip()[:400]
-    return {"ok": proc.returncode == 0, "exit": proc.returncode, "detail": detail}
+        lines = [line.strip() for line in report_path.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+    except OSError:
+        return None, "unreadable_report"
+    for idx, line in enumerate(lines[:10]):
+        match = VERDICT_RE.match(line)
+        if match:
+            return match.group(1).lower(), (lines[idx + 1][:180] if idx + 1 < len(lines) else "")
+    return None, "missing_verdict"
 
 
-def format_notification_message(payload: dict[str, object]) -> str:
-    kind = str(payload["kind"])
-    task_name = str(payload["task"])
-    checkout = str(payload["checkout"])
-    event_id = str(payload["event_id"])
-    used = payload["batch_used"]
-    batch_budget = payload["batch_budget"]
-    reason = str(payload["reason"])
-    total_spent = payload["total_spent"]
-    total_budget = payload.get("total_budget")
-    remaining = payload.get("remaining_budget")
-
-    budget_part = f"used={used}/{batch_budget} reason={reason}"
-    if total_budget is not None:
-        budget_part += f" (total_spent={total_spent}/{total_budget} remaining={remaining})"
-    else:
-        budget_part += f" (total_spent={total_spent})"
-
-    lines = [
-        f"[swe-loop event: {kind}] task={task_name} checkout={checkout}",
-        f"- Event ID: {event_id}",
-        f"- Batch: {budget_part}",
-    ]
-    last_entry = payload.get("last_entry")
-    if isinstance(last_entry, dict):
-        parts = [f"exit={last_entry.get('exit')}", f"elapsed_s={last_entry.get('elapsed_s')}"]
-        if isinstance(last_entry.get("tool_calls"), int):
-            parts.append(f"tool_calls={last_entry['tool_calls']}")
-        if "check_exit" in last_entry:
-            parts.append(f"check_exit={last_entry['check_exit']}")
-            if last_entry.get("check_summary"):
-                parts.append(f"check_summary={last_entry['check_summary']}")
-            elif last_entry.get("check_metric"):
-                parts.append(f"check_metric={last_entry['check_metric']}")
-        lines.append("- Last invocation: " + " ".join(parts))
-
-    files = payload.get("files") if isinstance(payload.get("files"), dict) else {}
-    open_q = payload.get("open_questions") or []
-    new_q = payload.get("new_questions") or []
-    lines.append("- Inspect:")
-    if files.get("stop_file"):
-        lines.append(f"  - STOP.md: {files['stop_file']}")
-    if files.get("ledger"):
-        lines.append(f"  - Ledger: {files['ledger']}")
-    if files.get("latest_progress"):
-        lines.append(f"  - Latest progress: {files['latest_progress']}")
-    if files.get("last_check_log"):
-        lines.append(f"  - Last check log: {files['last_check_log']}")
-    q_line = ", ".join(open_q) if open_q else "none"
-    if new_q:
-        q_line += f" (new_in_batch: {', '.join(new_q)})"
-    lines.append(f"  - Questions: {q_line}")
-
-    preview = str(payload.get("stop_preview") or "").strip()
-    if preview:
-        indented = " | ".join(line.strip() for line in preview.splitlines() if line.strip())
-        lines.append(f"- STOP.md preview: {indented[:400]}")
-
-    if total_budget is not None and remaining == 0:
-        resume_note = (
-            "Total authorized budget is exhausted (remaining=0); keep the task parked "
-            "and ask the human before any additional runs."
+def git_tracked_fingerprint(checkout: Path) -> str | None:
+    """Return a hash of HEAD + tracked modifications to detect unexpected code edits."""
+    def _git(args: list[str]) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(checkout),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
         )
-    elif total_budget is not None:
-        resume_note = (
-            "Only if prior human authorization explicitly covers unattended continuation "
-            f"within the remaining budget ({remaining}), append targeted instructions/<next>.md, "
-            "confirm prior EP processes have exited, remove STOP.md, and resume with "
-            f"SWE_LOOP_TOTAL_BUDGET={total_budget}."
-        )
-    else:
-        resume_note = (
-            "Keep the task parked unless prior human authorization explicitly covers unattended "
-            "continuation within the remaining budget."
-        )
-    lines.append(
-        "- Action: Independently verify original instructions/ ACs, diffs/artifacts, and runnable check evidence "
-        "(do not rely solely on self-reported completion). Respect human pauses and unresolved authority decisions. "
-        + resume_note
-    )
-    return "\n".join(lines)
+
+    try:
+        head = _git(["rev-parse", "HEAD"])
+        if head.returncode != 0:
+            return None
+        status = _git(["status", "--porcelain", "-uno"])
+        diff = _git(["diff"])
+        cached = _git(["diff", "--cached"])
+    except (OSError, subprocess.SubprocessError):
+        return None
+    h = hashlib.sha256()
+    for part in (head.stdout, status.stdout, diff.stdout, cached.stdout):
+        h.update(part or b"")
+        h.update(b"\0")
+    return h.hexdigest()
 
 
-def emit_batch_notification(
+def archive_rejected_stop(stop_file: Path, task: Path, invocation: int, epoch: int) -> Path:
+    archive = task / "logs" / f"rejected-stop-{invocation}-{epoch}.md"
+    try:
+        content = stop_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        content = ""
+    write_text_atomic(archive, content)
+    try:
+        stop_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return archive
+
+
+def handle_claimed_stop(
     *,
+    invocation: int,
+    budget: int,
+    now: int,
     task: Path,
     shared_dir: Path,
     checkout: Path,
-    reason: str,
-    batch_used: int,
-    batch_budget: int,
-    total_budget: int | None,
-    last_entry: dict[str, object] | None,
-    initial_questions: list[str],
-    codex_thread: str,
-    codex_exe: str,
-    codex_remote: str,
-    notify_cmd: str,
-) -> None:
-    if not codex_thread and not notify_cmd:
-        return
-    if reason in ("interrupted", "before_window"):
-        return
+    stop_file: Path,
+    ledger_path: Path,
+    check_log_path: Path,
+    executable: str,
+    family: str | None,
+    shorthand: bool,
+    verifier_backend_args: list[str],
+    iter_timeout: int | None,
+    check_exit: int | None,
+    metric: str,
+    summary: str,
+    stop_guard_blocks: int,
+    stop_rejects: int,
+    entry: dict[str, object],
+) -> tuple[StopAction, int]:
+    """Verify an executor-written STOP.md; return (action, updated_stop_rejects)."""
+    verify_protocol = resolve_verify_protocol(task, shared_dir)
+    if verify_protocol is None:
+        write_ledger(ledger_path, entry)
+        return StopAction("continue"), stop_rejects
 
-    stop_file = task / "STOP.md"
-    ledger_path = task / "ledger.jsonl"
-    check_log_path = task / "scratch" / "last-check.log"
-    event_path = task / "scratch" / "last-event.json"
+    do_verify, stop_kind = should_verify_stop(stop_file, stop_guard_blocks)
+    if not do_verify:
+        eprint(f"[swe-loop] verify skipped invocation={invocation}/{budget} reason={stop_kind}")
+        entry["reason"] = "stop_file"
+        write_ledger(ledger_path, entry)
+        eprint(f"[swe-loop] batch used={invocation}/{budget} reason=stop_file")
+        return StopAction("stop", 0), stop_rejects
 
-    stop_present = stop_file.exists()
-    stop_sha = file_sha256(stop_file) if stop_present else ""
-    open_questions = list_rel_files(task / "questions")
-    initial_set = set(initial_questions)
-    new_questions = [q for q in open_questions if q not in initial_set]
-    total_spent = count_ledger_invocations(ledger_path)
-    remaining = max(0, total_budget - total_spent) if total_budget is not None else None
-    kind = "stop_review" if reason == "stop_file" else reason
-
-    fingerprint_src = json.dumps(
-        [task.name, kind, reason, total_spent, stop_sha, open_questions],
-        ensure_ascii=False,
-    ).encode("utf-8")
-    event_id = hashlib.sha256(fingerprint_src).hexdigest()[:12]
-
-    prev_event: dict[str, object] | None = None
-    if event_path.is_file():
-        try:
-            loaded = json.loads(event_path.read_text(encoding="utf-8", errors="replace"))
-            if isinstance(loaded, dict):
-                prev_event = loaded
-        except (OSError, ValueError):
-            prev_event = None
-
-    if prev_event and prev_event.get("delivered") is True:
-        same_event = prev_event.get("event_id") == event_id
-        unchanged_stop = (
-            reason == "stop_file"
-            and batch_used == 0
-            and bool(stop_sha)
-            and prev_event.get("stop_sha256") == stop_sha
+    report_path = task / "logs" / f"verify-{invocation}-{now}.md"
+    if check_exit is not None and check_exit != 0:
+        detail_text = summary or metric
+        write_text_atomic(
+            report_path,
+            "VERDICT: REJECT\n\n"
+            f"Deterministic check failed before completion (SWE_LOOP_CHECK_CMD exit={check_exit}: {detail_text}).\n"
+            f"Inspect {check_log_path} and fix all failures before writing STOP.md again.\n",
         )
-        if same_event or unchanged_stop:
-            eprint(f"[swe-loop] notify skipped=duplicate event_id={event_id}")
-            return
+        stop_rejects += 1
+        entry["verify_verdict"] = "reject"
+        entry["verify_source"] = "check_cmd"
+        entry["verify_report"] = str(report_path)
+        eprint(
+            f"[swe-loop] verify invocation={invocation}/{budget} verdict=reject "
+            f"source=check_cmd rejects={stop_rejects}/{MAX_STOP_REJECTS}"
+        )
+        if stop_rejects > MAX_STOP_REJECTS:
+            entry["reason"] = "verify_reject_limit"
+            write_ledger(ledger_path, entry)
+            eprint(f"[swe-loop] batch used={invocation}/{budget} reason=verify_reject_limit")
+            return StopAction("stop", 0), stop_rejects
+        archive_rejected_stop(stop_file, task, invocation, now)
+        entry["stop_file"] = False
+        write_ledger(ledger_path, entry)
+        feedback = (
+            f"Verification feedback: previous STOP.md was rejected because SWE_LOOP_CHECK_CMD failed "
+            f"(exit={check_exit}); read {report_path} and {check_log_path} and fix all gaps."
+        )
+        return StopAction("continue", 0, feedback), stop_rejects
 
-    latest_progress = latest_file_in(task / "progress")
-    files_info: dict[str, str] = {"ledger": str(ledger_path)}
-    if stop_present:
-        files_info["stop_file"] = str(stop_file)
-    if latest_progress is not None:
-        files_info["latest_progress"] = str(latest_progress)
-    if check_log_path.is_file():
-        files_info["last_check_log"] = str(check_log_path)
+    try:
+        report_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    verify_header = [
+        "Verification role: verifier",
+        f"Task workspace: {task}",
+        f"Shared workspace: {shared_dir}",
+        f"STOP file: {stop_file}",
+        f"Report file: {report_path}",
+    ]
+    if check_exit is not None:
+        detail = f"summary={summary}" if summary else f"metric={metric}"
+        verify_header.append(f"Last check status: exit={check_exit} {detail}")
+    verify_prompt = "\n".join(verify_header) + "\n\n" + verify_protocol.read_text(encoding="utf-8")
 
-    payload: dict[str, object] = {
-        "event_id": event_id,
-        "kind": kind,
-        "reason": reason,
-        "timestamp": int(time.time()),
-        "task": task.name,
-        "task_dir": str(task),
-        "shared_dir": str(shared_dir),
-        "checkout": str(checkout),
-        "batch_used": batch_used,
-        "batch_budget": batch_budget,
-        "total_spent": total_spent,
-        "total_budget": total_budget,
-        "remaining_budget": remaining,
-        "stop_file": stop_present,
-        "stop_sha256": stop_sha,
-        "stop_preview": read_text_preview(stop_file, limit=400) if stop_present else "",
-        "open_questions": open_questions,
-        "new_questions": new_questions,
-        "files": files_info,
-        "last_entry": last_entry,
-        "delivered": False,
-        "delivery": {},
+    verifier_env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in RUNNER_ONLY_ENV and key not in HOOK_ENV_VARS
     }
-    message = format_notification_message(payload)
-    payload["message"] = message
-    write_text_atomic(event_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    verifier_env["SWE_LOOP_HOOK_BYPASS"] = "1"
+    v_cmd, v_stdin_bytes, v_extra_env = build_command(
+        executable, family, shorthand, verifier_backend_args, verify_prompt
+    )
+    v_child_env = dict(verifier_env, **v_extra_env)
 
-    delivery: dict[str, dict[str, object]] = {}
-    if codex_thread:
-        delivery["codex"] = dispatch_codex_queue(
-            thread=codex_thread,
-            message=message,
-            checkout=checkout,
-            codex_exe=codex_exe,
-            remote=codex_remote,
+    eprint(f"[swe-loop] verify invocation={invocation}/{budget} started_epoch={int(time.time())}")
+    git_before = git_tracked_fingerprint(checkout)
+    v_res = run_agent_subprocess(v_cmd, checkout, v_child_env, v_stdin_bytes, iter_timeout)
+    if v_res.interrupted_code is not None:
+        entry["verify_exit"] = v_res.exit_code
+        entry["verify_elapsed_s"] = v_res.elapsed_s
+        entry["reason"] = "interrupted"
+        write_ledger(ledger_path, entry)
+        eprint(f"[swe-loop] batch used={invocation}/{budget} reason=interrupted")
+        return StopAction("interrupted", v_res.interrupted_code), stop_rejects
+
+    git_after = git_tracked_fingerprint(checkout)
+    dirty_worktree = git_before is not None and git_after is not None and git_before != git_after
+    if v_res.timed_out:
+        verdict, v_detail = "escalate", "verify_timeout"
+    elif v_res.exit_code != 0:
+        verdict, v_detail = "escalate", f"verify_exit_{v_res.exit_code}"
+    elif dirty_worktree:
+        verdict, v_detail = "escalate", "verify_modified_worktree"
+        entry["verify_dirty_worktree"] = True
+        eprint(f"[swe-loop] warning=verifier_modified_worktree invocation={invocation}/{budget}")
+    else:
+        parsed, v_detail = parse_verify_verdict(report_path)
+        verdict = parsed or "escalate"
+
+    entry["verify_verdict"] = verdict
+    entry["verify_exit"] = v_res.exit_code
+    entry["verify_elapsed_s"] = v_res.elapsed_s
+    if report_path.is_file():
+        entry["verify_report"] = str(report_path)
+    eprint(
+        f"[swe-loop] verify invocation={invocation}/{budget} exit={v_res.exit_code} "
+        f"elapsed_s={v_res.elapsed_s} verdict={verdict}"
+    )
+
+    if verdict == "accept":
+        entry["reason"] = "verified_done"
+        write_ledger(ledger_path, entry)
+        eprint(f"[swe-loop] batch used={invocation}/{budget} reason=verified_done")
+        return StopAction("stop", 0), stop_rejects
+
+    if verdict == "reject":
+        stop_rejects += 1
+        if stop_rejects > MAX_STOP_REJECTS:
+            entry["reason"] = "verify_reject_limit"
+            write_ledger(ledger_path, entry)
+            eprint(f"[swe-loop] batch used={invocation}/{budget} reason=verify_reject_limit")
+            return StopAction("stop", 0), stop_rejects
+        archive_rejected_stop(stop_file, task, invocation, now)
+        entry["stop_file"] = False
+        write_ledger(ledger_path, entry)
+        summary_hint = f" ({v_detail})" if v_detail else ""
+        feedback = (
+            f"Verification feedback: previous STOP.md was rejected by verifier{summary_hint}; "
+            f"read {report_path} and fix all reported gaps before stopping again."
         )
-    if notify_cmd:
-        delivery["notify_cmd"] = dispatch_notify_cmd(
-            notify_cmd=notify_cmd,
-            checkout=checkout,
-            extra_env={
-                "SWE_LOOP_TASK_DIR": str(task),
-                "SWE_LOOP_SHARED_DIR": str(shared_dir),
-                "SWE_LOOP_EVENT_FILE": str(event_path),
-                "SWE_LOOP_EVENT_KIND": kind,
-                "SWE_LOOP_EVENT_ID": event_id,
-                "SWE_LOOP_EVENT_MESSAGE": message,
-            },
-        )
+        return StopAction("continue", 0, feedback), stop_rejects
 
-    delivered = bool(delivery) and all(bool(item.get("ok")) for item in delivery.values())
-    payload["delivery"] = delivery
-    payload["delivered"] = delivered
-    write_text_atomic(event_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-
-    status = "ok" if delivered else "failed"
-    summary_parts = [f"{name}:{res.get('exit')}" for name, res in delivery.items()]
-    eprint(f"[swe-loop] notify kind={kind} event_id={event_id} status={status} targets={','.join(summary_parts)}")
-    if not delivered:
-        for name, res in delivery.items():
-            if not res.get("ok"):
-                eprint(f"[swe-loop] notify_error target={name} exit={res.get('exit')} detail={res.get('detail')}")
+    entry["reason"] = "verify_escalated"
+    write_ledger(ledger_path, entry)
+    eprint(f"[swe-loop] batch used={invocation}/{budget} reason=verify_escalated")
+    return StopAction("stop", 0), stop_rejects
 
 
 def main() -> int:
@@ -750,27 +744,11 @@ def main() -> int:
     if len(argv) < 3 or not POS_INT_RE.match(argv[1]):
         usage()
 
-    task_arg = argv[0]
-    budget = int(argv[1])
-    agent = argv[2]
-    backend_args = list(argv[3:])
-
-    not_before = parse_positive_int("SWE_LOOP_NOT_BEFORE", EPOCH_RE)
-    deadline = parse_positive_int("SWE_LOOP_DEADLINE", EPOCH_RE)
-    if not_before is not None and deadline is not None and not_before >= deadline:
-        eprint("[swe-loop] invalid launch window: use ordered positive Unix seconds")
-        return 2
-
+    task_arg, budget, agent = argv[0], int(argv[1]), argv[2]
     iter_timeout = parse_positive_int("SWE_LOOP_ITER_TIMEOUT_S")
-    early_exit_warn_s = parse_positive_int("SWE_LOOP_EARLY_EXIT_WARN_S")
     check_timeout = parse_positive_int("SWE_LOOP_CHECK_TIMEOUT_S") or DEFAULT_CHECK_TIMEOUT_S
     max_stall = parse_positive_int("SWE_LOOP_MAX_STALL")
-    total_budget = parse_positive_int("SWE_LOOP_TOTAL_BUDGET")
     check_cmd = os.environ.get("SWE_LOOP_CHECK_CMD", "")
-    codex_thread = os.environ.get("SWE_LOOP_CODEX_THREAD", "").strip()
-    codex_exe = os.environ.get("SWE_LOOP_CODEX_EXE", "").strip()
-    codex_remote = os.environ.get("SWE_LOOP_CODEX_REMOTE", "").strip()
-    notify_cmd = os.environ.get("SWE_LOOP_NOTIFY_CMD", "").strip()
     stop_on_pass_raw = os.environ.get("SWE_LOOP_STOP_ON_CHECK_PASS", "")
     if stop_on_pass_raw not in ("", "0", "1"):
         eprint("[swe-loop] invalid SWE_LOOP_STOP_ON_CHECK_PASS: use 0 or 1")
@@ -781,83 +759,34 @@ def main() -> int:
     checkout = shared_dir.parent
     task = resolve_task(task_arg, shared_dir, checkout)
 
-    family = detect_family(agent)
-    first = backend_args[0] if backend_args else ""
-    yolo: str | None = None
-    if family and first == "--yolo":
-        if family == "codex":
-            yolo = "--yolo"
-        elif family == "claude":
-            yolo = "--dangerously-skip-permissions"
-        else:
-            usage()
-        backend_args = backend_args[1:]
-        first = backend_args[0] if backend_args else ""
-        if (first.startswith("-") and len(first) > 1 and first != "--") or (
-            family == "codex" and first in ("exec", "e")
-        ):
-            usage()
+    family, shorthand, raw_mode, backend_args = parse_backend_args(agent, argv[3:])
+    verifier_backend_args = list(backend_args)
+    executor_backend_args = list(backend_args)
 
-    shorthand = False
-    raw_mode = False
-    if family and first == "--raw":
-        raw_mode = True
-        backend_args = backend_args[1:]
-    elif family and (not (first.startswith("-") and len(first) > 1) or first == "--") and not (
-        family == "codex" and first in ("exec", "e")
-    ):
-        shorthand = True
-        sep = backend_args.index("--") if "--" in backend_args else len(backend_args)
-        if sep > 2:
-            usage()
-        model = backend_args[0] if sep >= 1 else ""
-        effort = backend_args[1] if sep >= 2 else ""
-        if effort and not EFFORT_RE.match(effort):
-            usage()
-        extra = backend_args[sep + 1:] if sep < len(backend_args) else []
-        mapped: list[str] = []
-        if family == "codex":
-            mapped.append("exec")
-        if yolo:
-            mapped.append(yolo)
-        if model and model != "-":
-            mapped.extend(["--model", model])
-        if effort:
-            if family == "codex":
-                mapped.extend(["-c", f"model_reasoning_effort={effort}"])
-            elif family == "claude":
-                mapped.extend(["--effort", effort])
-            elif family == "copilot":
-                mapped.extend(["--reasoning-effort", effort])
-        mapped.extend(extra)
-        if family != "codex":
-            mapped.append("-p")
-        backend_args = mapped
-
-    # Auto-wire Claude Code hooks when hook.py is installed beside loop.py.
     claude_settings_tmp: Path | None = None
     hook_py = shared_dir / "hook.py"
     if (
         family == "claude"
         and not raw_mode
         and os.environ.get("SWE_LOOP_DISABLE_HOOKS") != "1"
-        and "--settings" not in backend_args
+        and "--settings" not in executor_backend_args
         and hook_py.is_file()
     ):
         claude_settings_tmp = make_claude_hook_settings(hook_py)
-        if backend_args and backend_args[-1] == "-p":
-            backend_args = [*backend_args[:-1], "--settings", str(claude_settings_tmp), "-p"]
+        if executor_backend_args and executor_backend_args[-1] == "-p":
+            executor_backend_args = [*executor_backend_args[:-1], "--settings", str(claude_settings_tmp), "-p"]
         else:
-            backend_args = [*backend_args, "--settings", str(claude_settings_tmp)]
+            executor_backend_args = [*executor_backend_args, "--settings", str(claude_settings_tmp)]
 
     stop_file = task / "STOP.md"
     ledger_path = task / "ledger.jsonl"
-    check_log_path = task / "scratch" / "last-check.log"
-    initial_questions = list_rel_files(task / "questions")
+    check_log_path = task / "logs" / "last-check.log"
+    lock_path = task / "logs" / ".runner.lock"
     last_check: CheckResult | None = None
-    last_entry: dict[str, object] | None = None
+    last_verify_feedback: str | None = None
     previous_failure: tuple[int, str] | None = None
     stall_count = 0
+    stop_rejects = 0
     prev_sigterm = None
     sigterm_installed = False
 
@@ -872,252 +801,194 @@ def main() -> int:
         except (OSError, ValueError):
             sigterm_installed = False
 
-    def finish(exit_code: int, reason: str, used: int, cap: int) -> int:
-        extra = ""
-        if total_budget is not None:
-            extra = f" total_spent={count_ledger_invocations(ledger_path)}/{total_budget}"
-        eprint(f"[swe-loop] batch used={used}/{cap} reason={reason}{extra}")
-        emit_batch_notification(
-            task=task,
-            shared_dir=shared_dir,
-            checkout=checkout,
-            reason=reason,
-            batch_used=used,
-            batch_budget=cap,
-            total_budget=total_budget,
-            last_entry=last_entry,
-            initial_questions=initial_questions,
-            codex_thread=codex_thread,
-            codex_exe=codex_exe,
-            codex_remote=codex_remote,
-            notify_cmd=notify_cmd,
-        )
-        return exit_code
-
     try:
-        if stop_file.exists():
-            return finish(0, "stop_file", 0, budget)
+        try:
+            lock_cm = task_lock(lock_path)
+            lock_cm.__enter__()
+        except TaskLockedError:
+            eprint(f"[swe-loop] another runner is already active for task: {task}")
+            return 2
 
-        spent_before = count_ledger_invocations(ledger_path) if total_budget is not None else 0
-        run_budget = budget
-        if total_budget is not None:
-            remaining_before = max(0, total_budget - spent_before)
-            if remaining_before == 0:
-                return finish(0, "total_budget_exhausted", 0, budget)
-            run_budget = min(budget, remaining_before)
+        try:
+            for i in range(1, budget + 1):
+                if stop_file.exists():
+                    eprint(f"[swe-loop] batch used={i - 1}/{budget} reason=stop_file")
+                    return 0
+                if i == 1 and check_cmd:
+                    recorded_check = read_last_check(ledger_path)
+                    if recorded_check is not None and recorded_check.exit_code != 0:
+                        last_check = recorded_check
 
-        for i in range(1, run_budget + 1):
-            if stop_file.exists():
-                return finish(0, "stop_file", i - 1, run_budget)
-            if i == 1 and check_cmd:
-                recorded_check = read_last_check(ledger_path)
-                # A reopened task may have new instructions or checks since it passed.
-                if recorded_check is not None and recorded_check.exit_code != 0:
-                    last_check = recorded_check
+                protocol = task / "loop.md" if (task / "loop.md").is_file() else shared_dir / "loop.md"
+                if not protocol.is_file():
+                    eprint(f"[swe-loop] protocol not found: {protocol}")
+                    return 1
 
-            protocol = task / "loop.md" if (task / "loop.md").is_file() else shared_dir / "loop.md"
-            if not protocol.is_file():
-                eprint(f"[swe-loop] protocol not found: {protocol}")
-                return 1
-            protocol_text = protocol.read_text(encoding="utf-8")
+                header_lines = [f"Task workspace: {task}", f"Shared workspace: {shared_dir}"]
+                if last_check is not None:
+                    detail = f"summary={last_check.summary}" if last_check.summary else f"metric={last_check.metric}"
+                    header_lines.append(f"Check status: last_exit={last_check.exit_code} {detail}")
+                if last_verify_feedback is not None:
+                    header_lines.append(last_verify_feedback)
+                    last_verify_feedback = None
+                prompt_text = "\n".join(header_lines) + "\n\n" + protocol.read_text(encoding="utf-8")
 
-            header_lines = [f"Task workspace: {task}", f"Shared workspace: {shared_dir}"]
-            if last_check is not None:
-                detail = f"summary={last_check.summary}" if last_check.summary else f"metric={last_check.metric}"
-                header_lines.append(f"Check status: last_exit={last_check.exit_code} {detail}")
-            prompt_text = "\n".join(header_lines) + "\n\n" + protocol_text
+                now = int(time.time())
+                executable = resolve_executable(agent)
+                eprint(f"[swe-loop] invocation {i}/{budget} started_epoch={now}")
 
-            now = int(time.time())
-            if not_before is not None and now < not_before:
-                return finish(0, "before_window", i - 1, run_budget)
-            if deadline is not None and now >= deadline:
-                return finish(0, "window_closed", i - 1, run_budget)
+                journal_dir = Path(tempfile.mkdtemp(prefix="swe-loop-journal-"))
+                session_env = {key: value for key, value in os.environ.items() if key not in RUNNER_ONLY_ENV}
+                session_env.pop("SWE_LOOP_HOOK_BYPASS", None)
+                session_env.update({
+                    "SWE_LOOP_TASK_DIR": str(task),
+                    "SWE_LOOP_SHARED_DIR": str(shared_dir),
+                    "SWE_LOOP_SESSION_STARTED": str(now),
+                    "SWE_LOOP_JOURNAL_DIR": str(journal_dir),
+                })
 
-            executable = resolve_executable(agent)
-            eprint(f"[swe-loop] invocation {i}/{run_budget} started_epoch={now}")
-
-            journal_dir = Path(tempfile.mkdtemp(prefix="swe-loop-journal-"))
-            session_env = {key: value for key, value in os.environ.items() if key not in RUNNER_ONLY_ENV}
-            session_env.update({
-                "SWE_LOOP_TASK_DIR": str(task),
-                "SWE_LOOP_SHARED_DIR": str(shared_dir),
-                "SWE_LOOP_SESSION_STARTED": str(now),
-                "SWE_LOOP_JOURNAL_DIR": str(journal_dir),
-            })
-
-            cmd, stdin_bytes, extra_env = build_command(executable, family, shorthand, backend_args, prompt_text)
-            child_env = dict(session_env, **extra_env)
-
-            start_mono = time.monotonic()
-            timed_out = False
-            interrupted_code: int | None = None
-            code = 0
-            try:
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=str(checkout),
-                    env=child_env,
-                    stdin=subprocess.PIPE if stdin_bytes is not None else None,
-                    start_new_session=(os.name != "nt"),
+                cmd, stdin_bytes, extra_env = build_command(
+                    executable, family, shorthand, executor_backend_args, prompt_text
                 )
+                stop_guard_blocks = 0
                 try:
-                    if stdin_bytes is not None and proc.stdin is not None:
+                    run_res = run_agent_subprocess(cmd, checkout, dict(session_env, **extra_env), stdin_bytes, iter_timeout)
+                    code, elapsed = run_res.exit_code, run_res.elapsed_s
+                    eprint(f"[swe-loop] result invocation={i}/{budget} exit={code} elapsed_s={elapsed}")
+                    stop_present = stop_file.exists()
+                    entry: dict[str, object] = {
+                        "started_epoch": now,
+                        "invocation": i,
+                        "exit": code,
+                        "elapsed_s": elapsed,
+                        "stop_file": stop_present,
+                    }
+                    stats_file = journal_dir / "stats.json"
+                    if stats_file.is_file():
                         try:
-                            proc.stdin.write(stdin_bytes)
-                            proc.stdin.close()
-                        except BrokenPipeError:
+                            stats = json.loads(stats_file.read_text(encoding="utf-8"))
+                            if isinstance(stats.get("tool_calls"), int):
+                                entry["tool_calls"] = stats["tool_calls"]
+                            for stat_key in ("hook_blocks", "hook_notices", "stop_bounces"):
+                                val = stats.get(stat_key)
+                                if isinstance(val, int) and val > 0:
+                                    entry[stat_key] = val
+                            if isinstance(stats.get("stop_guard_blocks"), int):
+                                stop_guard_blocks = stats["stop_guard_blocks"]
+                        except (OSError, ValueError):
                             pass
-                    code = proc.wait(timeout=iter_timeout)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                    kill_process_tree(proc)
-                    code = 124
-                except (KeyboardInterrupt, LoopInterrupted) as exc:
-                    interrupted_code = exc.exit_code if isinstance(exc, LoopInterrupted) else 130
-                    kill_process_tree(proc)
-                    code = interrupted_code
+                finally:
+                    shutil.rmtree(journal_dir, ignore_errors=True)
 
-                elapsed = int(time.monotonic() - start_mono)
-                eprint(f"[swe-loop] result invocation={i}/{run_budget} exit={code} elapsed_s={elapsed}")
-                stop_present = stop_file.exists()
-
-                entry: dict[str, object] = {
-                    "started_epoch": now,
-                    "invocation": i,
-                    "exit": code,
-                    "elapsed_s": elapsed,
-                    "stop_file": stop_present,
-                }
-                stats_file = journal_dir / "stats.json"
-                if stats_file.is_file():
-                    try:
-                        stats = json.loads(stats_file.read_text(encoding="utf-8"))
-                        if isinstance(stats.get("tool_calls"), int):
-                            entry["tool_calls"] = stats["tool_calls"]
-                        for stat_key in ("hook_blocks", "hook_notices", "stop_bounces"):
-                            val = stats.get(stat_key)
-                            if isinstance(val, int) and val > 0:
-                                entry[stat_key] = val
-                    except (OSError, ValueError):
-                        pass
-            finally:
-                shutil.rmtree(journal_dir, ignore_errors=True)
-
-            if interrupted_code is not None:
-                entry["reason"] = "interrupted"
-                last_entry = entry
-                write_ledger(ledger_path, entry)
-                return finish(interrupted_code, "interrupted", i, run_budget)
-
-            if timed_out:
-                entry["reason"] = "iter_timeout"
-                last_entry = entry
-                write_ledger(ledger_path, entry)
-                return finish(124, "iter_timeout", i, run_budget)
-
-            if code != 0:
-                if stop_present:
-                    eprint("[swe-loop] stop_file present_after_backend_error=true")
-                entry["reason"] = "backend_error"
-                last_entry = entry
-                write_ledger(ledger_path, entry)
-                return finish(code, "backend_error", i, run_budget)
-
-            check_exit: int | None = None
-            if check_cmd:
-                check_env = dict(session_env, SWE_LOOP_ITER=str(i))
-                check_env.pop("SWE_LOOP_JOURNAL_DIR", None)
-                try:
-                    last_check = run_check(
-                        check_cmd,
-                        checkout,
-                        check_env,
-                        timeout_s=check_timeout,
-                        log_path=check_log_path,
-                    )
-                except (KeyboardInterrupt, LoopInterrupted) as exc:
-                    interrupted_code = exc.exit_code if isinstance(exc, LoopInterrupted) else 130
-                    entry["check_exit"] = interrupted_code
-                    entry["check_metric"] = "check_interrupted"
-                    entry["stop_file"] = stop_present or stop_file.exists()
+                if run_res.interrupted_code is not None:
                     entry["reason"] = "interrupted"
-                    last_entry = entry
                     write_ledger(ledger_path, entry)
-                    return finish(interrupted_code, "interrupted", i, run_budget)
-                check_exit, metric, summary = last_check
-                eprint(f"[swe-loop] check invocation={i}/{run_budget} exit={check_exit} metric={metric}")
-                entry["check_exit"] = check_exit
-                entry["check_metric"] = metric
-                if summary:
-                    entry["check_summary"] = summary
-                stop_present = stop_present or stop_file.exists()
-                entry["stop_file"] = stop_present
+                    eprint(f"[swe-loop] batch used={i}/{budget} reason=interrupted")
+                    return run_res.interrupted_code
+                if run_res.timed_out:
+                    entry["reason"] = "iter_timeout"
+                    write_ledger(ledger_path, entry)
+                    eprint(f"[swe-loop] batch used={i}/{budget} reason=iter_timeout")
+                    return 124
+                if code != 0:
+                    if stop_present:
+                        eprint("[swe-loop] stop_file present_after_backend_error=true")
+                    entry["reason"] = "backend_error"
+                    write_ledger(ledger_path, entry)
+                    eprint(f"[swe-loop] batch used={i}/{budget} reason=backend_error")
+                    return code
 
-            if early_exit_warn_s and elapsed < early_exit_warn_s and not stop_present and check_exit != 0:
-                eprint(
-                    f"[swe-loop] warning=short_session invocation={i}/{run_budget} "
-                    f"exit={code} elapsed_s={elapsed} warn_below_s={early_exit_warn_s}"
-                )
+                check_exit: int | None = None
+                metric, summary = "", ""
+                if check_cmd:
+                    check_env = dict(session_env, SWE_LOOP_ITER=str(i))
+                    check_env.pop("SWE_LOOP_JOURNAL_DIR", None)
+                    try:
+                        last_check = run_check(check_cmd, checkout, check_env, timeout_s=check_timeout, log_path=check_log_path)
+                    except (KeyboardInterrupt, LoopInterrupted) as exc:
+                        interrupted_code = exc.exit_code if isinstance(exc, LoopInterrupted) else 130
+                        entry["check_exit"] = interrupted_code
+                        entry["check_metric"] = "check_interrupted"
+                        entry["stop_file"] = stop_present or stop_file.exists()
+                        entry["reason"] = "interrupted"
+                        write_ledger(ledger_path, entry)
+                        eprint(f"[swe-loop] batch used={i}/{budget} reason=interrupted")
+                        return interrupted_code
+                    check_exit, metric, summary = last_check
+                    eprint(f"[swe-loop] check invocation={i}/{budget} exit={check_exit} metric={metric}")
+                    entry["check_exit"] = check_exit
+                    entry["check_metric"] = metric
+                    if summary:
+                        entry["check_summary"] = summary
+                    stop_present = stop_present or stop_file.exists()
+                    entry["stop_file"] = stop_present
 
-            if check_exit is not None:
                 if stop_present:
-                    last_entry = entry
-                    write_ledger(ledger_path, entry)
-                elif check_exit == 0:
-                    previous_failure = None
-                    stall_count = 0
-                    if stop_on_check_pass:
-                        stop_file.write_text(
-                            f"# Stopped by swe-loop: check_passed\n\n"
-                            f"SWE_LOOP_CHECK_CMD exited 0.\n"
-                            f"Metric: {metric}\n\n"
-                            f"Review artifacts independently before accepting or resuming.\n",
-                            encoding="utf-8",
-                        )
-                        entry["stop_file"] = True
-                        entry["reason"] = "check_passed"
-                        last_entry = entry
-                        write_ledger(ledger_path, entry)
-                        return finish(0, "check_passed", i, run_budget)
-                    last_entry = entry
-                    write_ledger(ledger_path, entry)
-                else:
-                    failure = (check_exit, metric)
-                    if failure == previous_failure:
-                        stall_count += 1
-                        eprint(
-                            f"[swe-loop] warning=repeated_check_failure invocation={i}/{run_budget} "
-                            f"exit={check_exit} metric={metric}"
-                        )
-                    else:
-                        stall_count = 0
-                    previous_failure = failure
-                    if max_stall and stall_count >= max_stall:
-                        stop_file.write_text(
-                            "# Stopped by swe-loop: stalled\n\n"
-                            "Consecutive external checks returned the same failure "
-                            f"(exit={check_exit}, metric={metric}).\n\n"
-                            f"Inspect progress, ledger.jsonl, and instructions before resuming or adjusting scope.\n",
-                            encoding="utf-8",
-                        )
-                        entry["stop_file"] = True
-                        entry["reason"] = "stalled"
-                        last_entry = entry
-                        write_ledger(ledger_path, entry)
-                        return finish(0, "stalled", i, run_budget)
-                    last_entry = entry
-                    write_ledger(ledger_path, entry)
-            else:
-                last_entry = entry
-                write_ledger(ledger_path, entry)
+                    action, stop_rejects = handle_claimed_stop(
+                        invocation=i, budget=budget, now=now, task=task, shared_dir=shared_dir,
+                        checkout=checkout, stop_file=stop_file, ledger_path=ledger_path,
+                        check_log_path=check_log_path, executable=executable, family=family,
+                        shorthand=shorthand, verifier_backend_args=verifier_backend_args,
+                        iter_timeout=iter_timeout, check_exit=check_exit, metric=metric,
+                        summary=summary, stop_guard_blocks=stop_guard_blocks,
+                        stop_rejects=stop_rejects, entry=entry,
+                    )
+                    if action.feedback is not None:
+                        last_verify_feedback = action.feedback
+                    if action.outcome != "continue":
+                        return action.exit_code
+                    continue
 
-        if stop_file.exists():
-            final_reason = "stop_file"
-        elif total_budget is not None and count_ledger_invocations(ledger_path) >= total_budget:
-            final_reason = "total_budget_exhausted"
-        else:
-            final_reason = "budget"
-        return finish(0, final_reason, run_budget, run_budget)
+                if check_exit is not None:
+                    if check_exit == 0:
+                        previous_failure = None
+                        stall_count = 0
+                        if stop_on_check_pass:
+                            stop_file.write_text(
+                                f"# Stopped by swe-loop: check_passed\n\n"
+                                f"SWE_LOOP_CHECK_CMD exited 0.\nMetric: {metric}\n\n"
+                                f"Review artifacts independently before accepting or resuming.\n",
+                                encoding="utf-8",
+                            )
+                            entry["stop_file"] = True
+                            entry["reason"] = "check_passed"
+                            write_ledger(ledger_path, entry)
+                            eprint(f"[swe-loop] batch used={i}/{budget} reason=check_passed")
+                            return 0
+                        write_ledger(ledger_path, entry)
+                    else:
+                        failure = (check_exit, metric)
+                        if failure == previous_failure:
+                            stall_count += 1
+                            eprint(
+                                f"[swe-loop] warning=repeated_check_failure invocation={i}/{budget} "
+                                f"exit={check_exit} metric={metric}"
+                            )
+                        else:
+                            stall_count = 0
+                        previous_failure = failure
+                        if max_stall and stall_count >= max_stall:
+                            stop_file.write_text(
+                                "# Stopped by swe-loop: stalled\n\n"
+                                "Consecutive external checks returned the same failure "
+                                f"(exit={check_exit}, metric={metric}).\n\n"
+                                f"Inspect progress, ledger.jsonl, and instructions before resuming or adjusting scope.\n",
+                                encoding="utf-8",
+                            )
+                            entry["stop_file"] = True
+                            entry["reason"] = "stalled"
+                            write_ledger(ledger_path, entry)
+                            eprint(f"[swe-loop] batch used={i}/{budget} reason=stalled")
+                            return 0
+                        write_ledger(ledger_path, entry)
+                else:
+                    write_ledger(ledger_path, entry)
+
+            final_reason = "stop_file" if stop_file.exists() else "budget"
+            eprint(f"[swe-loop] batch used={budget}/{budget} reason={final_reason}")
+            return 0
+        finally:
+            lock_cm.__exit__(None, None, None)
     finally:
         if sigterm_installed and prev_sigterm is not None:
             try:

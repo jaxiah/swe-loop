@@ -26,15 +26,12 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
         stop { "1/$Budget reason=stop_file" }
         failure { "1/$Budget reason=backend_error" }
         stop_and_fail { "1/$Budget reason=backend_error" }
-        early { "0/$Budget reason=before_window" }
-        expired { "0/$Budget reason=window_closed" }
         timeout { "1/$Budget reason=iter_timeout" }
         check_pass { "1/$Budget reason=check_passed" }
         check_stall { "3/$Budget reason=stalled" }
         check_summary { "3/$Budget reason=stalled" }
         check_stop { "1/$Budget reason=stop_file" }
         check_resume { "$Budget/$Budget reason=budget" }
-        short_unchecked { "$Budget/$Budget reason=budget" }
         trace { "$Budget/$Budget reason=budget" }
         trace_early { "3/$Budget reason=check_passed" }
     }
@@ -51,16 +48,7 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
     if ($Mode -eq 'budget' -and -not ($output -match "invocation 1/$Budget started_epoch=[0-9]+$")) {
         throw 'Missing invocation timestamp'
     }
-    if ($Mode -in 'check_pass','stop','check_stop' -and ($output -match '^\[swe-loop\] warning=short_session ')) {
-        throw "Unexpected short-session warning for $Mode"
-    }
-    if ($Mode -eq 'short_unchecked' -and -not ($output -match '^\[swe-loop\] warning=short_session ')) {
-        throw 'Expected short-session warning when no check is configured'
-    }
     if ($Mode -eq 'check_stall') {
-        if (@($output -match '^\[swe-loop\] warning=short_session .* warn_below_s=300$').Count -ne 3) {
-            throw 'Expected one short-session warning per failed check'
-        }
         if (@($output -match '^\[swe-loop\] warning=repeated_check_failure ').Count -ne 2) {
             throw 'Expected one warning per repeated failure, including the failure that pauses the batch'
         }
@@ -125,8 +113,8 @@ $checkout, $shared, $task, $mode, $option, $model, $promptText = $args
 if ($args.Count -ne 7 -or $PWD.Path -ne $checkout -or $option -ne '--model' -or $model -ne 'model with spaces') { exit 8 }
 if ($env:SWE_LOOP_TASK_DIR -ne $task -or $env:SWE_LOOP_SHARED_DIR -ne $shared -or !$env:SWE_LOOP_SESSION_STARTED) { exit 11 }
 foreach ($name in 'SWE_LOOP_BASH_EXE','SWE_LOOP_BUDGET','SWE_LOOP_CHECK_CMD','SWE_LOOP_CHECK_TIMEOUT_S',
-    'SWE_LOOP_DEADLINE','SWE_LOOP_DISABLE_HOOKS','SWE_LOOP_EARLY_EXIT_WARN_S','SWE_LOOP_ITER','SWE_LOOP_ITER_TIMEOUT_S',
-    'SWE_LOOP_MAX_STALL','SWE_LOOP_NOT_BEFORE','SWE_LOOP_PS_ENGINE','SWE_LOOP_RAW_ARGS','SWE_LOOP_STOP_ON_CHECK_PASS') {
+    'SWE_LOOP_DISABLE_HOOKS','SWE_LOOP_DISABLE_VERIFY','SWE_LOOP_ITER','SWE_LOOP_ITER_TIMEOUT_S',
+    'SWE_LOOP_MAX_STALL','SWE_LOOP_PS_ENGINE','SWE_LOOP_RAW_ARGS','SWE_LOOP_STOP_ON_CHECK_PASS') {
     if (Test-Path -LiteralPath "Env:$name") { exit 12 }
 }
 $expectedHead = "Task workspace: $task`nShared workspace: $shared"
@@ -169,22 +157,6 @@ if ($mode -in 'failure','stop_and_fail') { exit 7 }
     Test-Invocation override 1 0 10
     Remove-Item -LiteralPath "$task/loop.md"
 
-    $savedStart = $env:SWE_LOOP_NOT_BEFORE
-    $savedDeadline = $env:SWE_LOOP_DEADLINE
-    try {
-        $env:SWE_LOOP_NOT_BEFORE = '9999999999'
-        $env:SWE_LOOP_DEADLINE = $null
-        Test-Invocation early 4 0 10
-        $env:SWE_LOOP_NOT_BEFORE = $null
-        $env:SWE_LOOP_DEADLINE = '1'
-        Test-Invocation expired 4 0 10
-        $env:SWE_LOOP_NOT_BEFORE = '1'
-        Test-Invocation invalid_window 4 2 10
-    } finally {
-        $env:SWE_LOOP_NOT_BEFORE = $savedStart
-        $env:SWE_LOOP_DEADLINE = $savedDeadline
-    }
-
     Test-Invocation stop_and_fail 4 7 11
     Remove-Item -LiteralPath $stop
 
@@ -198,11 +170,10 @@ if ($mode -in 'failure','stop_and_fail') { exit 7 }
 
     $savedCheck = $env:SWE_LOOP_CHECK_CMD
     $savedStall = $env:SWE_LOOP_MAX_STALL
-    $savedEarlyExitWarn = $env:SWE_LOOP_EARLY_EXIT_WARN_S
     try {
         $env:SWE_LOOP_CHECK_CMD = @'
 if (!(Test-Path -LiteralPath product.txt)) { exit 6 }
-foreach ($name in 'SWE_LOOP_EARLY_EXIT_WARN_S','SWE_LOOP_MAX_STALL','SWE_LOOP_ITER_TIMEOUT_S',
+foreach ($name in 'SWE_LOOP_MAX_STALL','SWE_LOOP_ITER_TIMEOUT_S',
     'SWE_LOOP_CHECK_CMD','SWE_LOOP_PS_ENGINE','SWE_LOOP_JOURNAL_DIR') {
     if (Test-Path -LiteralPath "Env:$name") { exit 7 }
 }
@@ -211,7 +182,6 @@ Write-Output "SWE_LOOP_METRIC=15/15"
 '@
         $env:SWE_LOOP_MAX_STALL = '2'
         $env:SWE_LOOP_ITER_TIMEOUT_S = '60'
-        $env:SWE_LOOP_EARLY_EXIT_WARN_S = '300'
         Test-Invocation check_pass 4 0 13
         if (!(Test-Path -LiteralPath $stop) -or (Get-Content -LiteralPath $stop -Raw) -notlike '*check_passed*') {
             throw 'Expected check_passed STOP.md'
@@ -285,10 +255,10 @@ exit 1
             $checkEntries[2].check_summary -cne 'Product inventory still lacks evidence.') {
             throw 'Expected separate stall metrics and prompt summaries in the ledger'
         }
-        $lastCheckLog = Get-Content -LiteralPath "$task/scratch/last-check.log" -Raw
+        $lastCheckLog = Get-Content -LiteralPath "$task/logs/last-check.log" -Raw
         if ($lastCheckLog -notlike '*SWE_LOOP_METRIC=unverified=551*' -or
             $lastCheckLog -notlike '*SWE_LOOP_CHECK_SUMMARY=Product inventory still lacks evidence.*') {
-            throw "Expected full check output in scratch/last-check.log: $lastCheckLog"
+            throw "Expected full check output in logs/last-check.log: $lastCheckLog"
         }
         Remove-Item -LiteralPath $stop
         $env:SWE_LOOP_CHECK_CMD = 'exit 1'
@@ -297,14 +267,10 @@ exit 1
         if ($lastSeen -cne 'Check status: last_exit=1 summary=Product inventory still lacks evidence.') {
             throw "Expected previous failed summary on restart, received '$lastSeen'"
         }
-        $env:SWE_LOOP_CHECK_CMD = ''
-        $env:SWE_LOOP_EARLY_EXIT_WARN_S = '300'
-        Test-Invocation short_unchecked 1 0 24
     } finally {
         $env:SWE_LOOP_CHECK_CMD = $savedCheck
         $env:SWE_LOOP_MAX_STALL = $savedStall
         $env:SWE_LOOP_ITER_TIMEOUT_S = $savedTimeout
-        $env:SWE_LOOP_EARLY_EXIT_WARN_S = $savedEarlyExitWarn
     }
 
     $savedBudget = $env:SWE_LOOP_BUDGET

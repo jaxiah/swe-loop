@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $files = @('SKILL.md','agents/openai.yaml',
            'docs/design.md','docs/planner.md','docs/hooks.md',
-           'templates/loop.md','templates/loop.py','templates/hook.py',
+           'templates/loop.md','templates/verify.md','templates/loop.py','templates/hook.py',
            'templates/loop.sh','templates/loop.ps1')
 $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $SkillsDir 'swe-loop'))
 $marker = '.swe-loop-install.json'

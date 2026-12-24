@@ -30,7 +30,7 @@ try {
         !(Test-Path "$target/templates/loop.py") -or
         !(Test-Path "$target/templates/hook.py") -or
         (Test-Path "$target/install.ps1")) { throw 'Package contents' }
-    foreach ($name in 'loop.md','loop.py','hook.py','loop.sh','loop.ps1') {
+    foreach ($name in 'loop.md','verify.md','loop.py','hook.py','loop.sh','loop.ps1') {
         if ((Get-FileHash "$target/templates/$name").Hash -ne (Get-FileHash "$source/templates/$name").Hash) {
             throw "Template mismatch for $name"
         }

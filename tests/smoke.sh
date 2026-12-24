@@ -17,8 +17,8 @@ set -eu
 [[ $# == 3 && $1 == --model && $2 == 'model with spaces' ]]
 [[ -n "${SWE_LOOP_TASK_DIR:-}" && -n "${SWE_LOOP_SHARED_DIR:-}" && -n "${SWE_LOOP_SESSION_STARTED:-}" ]]
 for name in SWE_LOOP_BASH_EXE SWE_LOOP_BUDGET SWE_LOOP_CHECK_CMD SWE_LOOP_CHECK_TIMEOUT_S \
-    SWE_LOOP_DEADLINE SWE_LOOP_DISABLE_HOOKS SWE_LOOP_EARLY_EXIT_WARN_S SWE_LOOP_ITER SWE_LOOP_ITER_TIMEOUT_S \
-    SWE_LOOP_MAX_STALL SWE_LOOP_NOT_BEFORE SWE_LOOP_PS_ENGINE SWE_LOOP_RAW_ARGS SWE_LOOP_STOP_ON_CHECK_PASS; do
+    SWE_LOOP_DISABLE_HOOKS SWE_LOOP_DISABLE_VERIFY SWE_LOOP_ITER SWE_LOOP_ITER_TIMEOUT_S \
+    SWE_LOOP_MAX_STALL SWE_LOOP_PS_ENGINE SWE_LOOP_RAW_ARGS SWE_LOOP_STOP_ON_CHECK_PASS; do
     [[ -z "${!name+x}" ]]
 done
 [[ "$3" == "Task workspace: "*$'\n'"Shared workspace: "*$'\n'* ]]
@@ -37,8 +37,6 @@ case "${MODE:-normal}" in
     fail) exit 7 ;;
     stop_and_fail) printf 'Pause\n' > "$TASK/STOP.md"; exit 7 ;;
     timeout) sleep 15 ;;
-    wait_for_deadline)
-        while (( $(date +%s) < SWE_TEST_DEADLINE )); do sleep 0.2; done ;;
 esac
 MOCK
 printf '\nshared protocol marker\n' >> "$SHARED/loop.md"
@@ -157,26 +155,12 @@ check_launcher() {
     echo "PASS $name: missing protocol does not invoke backend"
     MODE=stop "${launcher[@]}" "$TASK_NAME" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 1 1 stop_file 0
+    grep -Eq '^\[swe-loop\] invocation 1/1 started_epoch=[0-9]+$' "$base/report"
     echo "PASS $name: STOP on last call and batch reporting"
     rm -f "$TASK/calls" "$TASK/STOP.md"
-    SWE_LOOP_NOT_BEFORE=9999999999 "${launcher[@]}" "$TASK_NAME" 3 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 0 3 before_window 0
-    SWE_LOOP_DEADLINE=1 "${launcher[@]}" "$TASK_NAME" 3 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 0 3 window_closed 0
-    if SWE_LOOP_NOT_BEFORE=2 SWE_LOOP_DEADLINE=2 "${launcher[@]}" "$TASK_NAME" 3 bash "$base/mock.sh" --model 'model with spaces' 2>/dev/null; then
-        echo 'FAIL: invalid launch window accepted' >&2; exit 1
-    fi
-    [[ ! -e "$TASK/calls" ]]
-    local deadline=$(( $(date +%s) + 8 ))
-    MODE=wait_for_deadline SWE_LOOP_DEADLINE=$deadline SWE_TEST_DEADLINE=$deadline \
-        "${launcher[@]}" "$TASK_NAME" 3 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 3 window_closed 0
-    grep -Eq '^\[swe-loop\] invocation 1/3 started_epoch=[0-9]+$' "$base/report"
-    [[ $(wc -l < "$TASK/calls") -eq 1 ]]
-    echo "PASS $name: launch window checked again after a child returns"
     local code=0
     MODE=stop_and_fail "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report" || code=$?
-    [[ "$code" -eq 7 && $(wc -l < "$TASK/calls") -eq 2 ]]
+    [[ "$code" -eq 7 && $(wc -l < "$TASK/calls") -eq 1 ]]
     check_report 1 4 backend_error 7
     grep -Fxq '[swe-loop] stop_file present_after_backend_error=true' "$base/report"
     rm "$TASK/STOP.md"
@@ -187,10 +171,10 @@ check_launcher() {
     [[ "$code" -eq 124 ]]
     check_report 1 4 iter_timeout 124
     echo "PASS $name: per-iteration timeout"
-    MODE=check_pass SWE_LOOP_EARLY_EXIT_WARN_S=300 SWE_LOOP_MAX_STALL=2 SWE_LOOP_ITER_TIMEOUT_S=60 \
+    MODE=check_pass SWE_LOOP_MAX_STALL=2 SWE_LOOP_ITER_TIMEOUT_S=60 \
         SWE_LOOP_CHECK_CMD='
             test -f product.txt || exit 6
-            for name in SWE_LOOP_EARLY_EXIT_WARN_S SWE_LOOP_MAX_STALL SWE_LOOP_ITER_TIMEOUT_S \
+            for name in SWE_LOOP_MAX_STALL SWE_LOOP_ITER_TIMEOUT_S \
                 SWE_LOOP_CHECK_CMD SWE_LOOP_BASH_EXE SWE_LOOP_JOURNAL_DIR; do
                 test -z "${!name+x}" || exit 7
             done
@@ -199,16 +183,13 @@ check_launcher() {
         ' \
         "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 1 4 check_passed 0
-    [[ $(grep -cF 'warning=short_session' "$base/report" || true) -eq 0 ]]
     grep -Fq 'check_passed' "$TASK/STOP.md"
     rm "$TASK/STOP.md"
-    echo "PASS $name: a successful check suppresses the short-session warning"
-    MODE=check_stall SWE_LOOP_EARLY_EXIT_WARN_S=300 \
+    echo "PASS $name: external check pass writes STOP.md"
+    MODE=check_stall \
         SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=13/15"; exit 1' SWE_LOOP_MAX_STALL=2 \
         "${launcher[@]}" "$TASK_NAME" 5 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 3 5 stalled 0
-    [[ $(grep -c '^\[swe-loop\] warning=short_session ' "$base/report") -eq 3 ]]
-    grep -Eq '^\[swe-loop\] warning=short_session invocation=1/5 exit=0 elapsed_s=[0-9]+ warn_below_s=300$' "$base/report"
     [[ $(grep -c '^\[swe-loop\] warning=repeated_check_failure ' "$base/report") -eq 2 ]]
     grep -Fxq '[swe-loop] warning=repeated_check_failure invocation=2/5 exit=1 metric=13/15' "$base/report"
     grep -Fq 'stalled' "$TASK/STOP.md"
@@ -218,10 +199,9 @@ check_launcher() {
     rm "$TASK/STOP.md"
     echo "PASS $name: stall breaker omits the previous batch's passing Check status"
     # Agent-written STOP.md still runs SWE_LOOP_CHECK_CMD and records verdict in ledger.jsonl
-    MODE=stop SWE_LOOP_EARLY_EXIT_WARN_S=300 SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=3/6"; exit 1' \
+    MODE=stop SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=3/6"; exit 1' \
         "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 1 4 stop_file 0
-    [[ $(grep -cF 'warning=short_session' "$base/report" || true) -eq 0 ]]
     tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_exit": 1'
     tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_metric": "3/6"'
     grep -Fxq 'Human decision needed' "$TASK/STOP.md"
@@ -255,8 +235,8 @@ check_launcher() {
     [[ $(tail -n 2 "$TASK/seen-prompts.txt" | sort -u) == 'Check status: last_exit=1 summary=Full acceptance failed. Product coverage is incomplete.' ]]
     tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_metric": "unverified=551"'
     tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"check_summary": "Product inventory still lacks evidence."'
-    grep -Fq 'SWE_LOOP_METRIC=unverified=551' "$TASK/scratch/last-check.log"
-    grep -Fq 'SWE_LOOP_CHECK_SUMMARY=Product inventory still lacks evidence.' "$TASK/scratch/last-check.log"
+    grep -Fq 'SWE_LOOP_METRIC=unverified=551' "$TASK/logs/last-check.log"
+    grep -Fq 'SWE_LOOP_CHECK_SUMMARY=Product inventory still lacks evidence.' "$TASK/logs/last-check.log"
     rm "$TASK/STOP.md"
     MODE=check_stall SWE_LOOP_CHECK_CMD='exit 1' \
         "${launcher[@]}" "$TASK_NAME" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
@@ -271,7 +251,7 @@ check_launcher() {
         MODE=trace SWE_LOOP_ITER=99 SWE_LOOP_BUDGET="$limit" \
             SWE_LOOP_ITER_SOFT_LIMIT_S=30 SWE_LOOP_ALLOW_GIT_PUSH=1 \
             SWE_LOOP_MAX_STALL=20 SWE_LOOP_ITER_TIMEOUT_S=60 SWE_LOOP_CHECK_TIMEOUT_S=30 \
-            SWE_LOOP_NOT_BEFORE=1 SWE_LOOP_DEADLINE=9999999999 SWE_LOOP_DISABLE_HOOKS=1 \
+            SWE_LOOP_DISABLE_HOOKS=1 \
             SWE_LOOP_STOP_ON_CHECK_PASS=1 \
             SWE_LOOP_CHECK_CMD='test -z "${SWE_LOOP_BUDGET+x}${SWE_LOOP_JOURNAL_DIR+x}" || exit 7; echo "SWE_LOOP_METRIC=checked-${SWE_LOOP_ITER:?}"; exit 1' \
             "${launcher[@]}" "$TASK_NAME" "$limit" bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
@@ -299,18 +279,13 @@ check_launcher() {
     done
     echo "PASS $name: budgets 5 and 10 give identical first five prompts and both stop on success at three"
 
-    SWE_LOOP_EARLY_EXIT_WARN_S=300 SWE_LOOP_CHECK_CMD='printf "Controller paused\n" > "$SWE_LOOP_TASK_DIR/STOP.md"; exit 0' \
+    SWE_LOOP_CHECK_CMD='printf "Controller paused\n" > "$SWE_LOOP_TASK_DIR/STOP.md"; exit 0' \
         "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
     check_report 1 4 stop_file 0
     grep -Fxq 'Controller paused' "$TASK/STOP.md"
     tail -n 1 "$TASK/ledger.jsonl" | grep -Fq '"stop_file": true'
-    [[ $(grep -cF 'warning=short_session' "$base/report" || true) -eq 0 ]]
     rm "$TASK/STOP.md"
-    SWE_LOOP_EARLY_EXIT_WARN_S=300 SWE_LOOP_CHECK_CMD='' \
-        "${launcher[@]}" "$TASK_NAME" 1 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 1 1 budget 0
-    grep -Fq 'warning=short_session' "$base/report"
-    echo "PASS $name: STOP during a check is preserved and short unchecked sessions still warn"
+    echo "PASS $name: STOP during a check is preserved"
 
     check_adapters "${launcher[@]}"
     echo "PASS $name: agent shorthand, prefixed commands, native args, copilot --yolo guard, and auto Claude hook wiring"

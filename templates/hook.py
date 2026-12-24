@@ -36,10 +36,10 @@ def shell_modifies_protected(command: str, task: Path, shared: Path) -> bool:
     shared_roots = sorted({".swe-loop", shared.name}, key=len, reverse=True)
     shared_alt = "|".join(re.escape(r) for r in shared_roots if r)
     task_esc = re.escape(task.name)
-    task_targets = r"(?:instructions(?:[/\\]|$|\b)|loop\.md\b|check\.(?:py|sh|ps1)\b)"
+    task_targets = r"(?:instructions(?:[/\\]|$|\b)|(?:loop|verify)\.md\b|check\.(?:py|sh|ps1)\b)"
     protected_path = (
         r"(?:[^\s;&|'\"]*[/\\])?(?:"
-        r"(?:" + shared_alt + r")[/\\](?:loop\.(?:md|py|sh|ps1)\b|hook\.py\b)"
+        r"(?:" + shared_alt + r")[/\\](?:loop\.(?:md|py|sh|ps1)\b|verify\.md\b|hook\.py\b)"
         r"|(?:" + shared_alt + r")[/\\][^/\s;&|'\"\\]+[/\\]" + task_targets
         + r"|" + task_esc + r"[/\\]" + task_targets
         + r")"
@@ -226,6 +226,8 @@ def extract_tool(payload: dict[str, object]) -> tuple[str, dict[str, object]]:
 
 def resolve_context(payload: dict[str, object]) -> tuple[Path, Path, Path] | None:
     """Return (task, shared_dir, journal_dir) if active in a swe-loop session, else None."""
+    if os.environ.get("SWE_LOOP_HOOK_BYPASS") == "1":
+        return None
     task_env = os.environ.get("SWE_LOOP_TASK_DIR", "").strip()
     task: Path | None = None
     if task_env:
@@ -265,9 +267,10 @@ def is_protected_path(target: Path, task: Path, shared: Path) -> bool:
         return True
     protected_files = {
         (shared / name).resolve()
-        for name in ("loop.md", "loop.py", "loop.sh", "loop.ps1", "hook.py")
+        for name in ("loop.md", "verify.md", "loop.py", "loop.sh", "loop.ps1", "hook.py")
     }
     protected_files.add((task / "loop.md").resolve())
+    protected_files.add((task / "verify.md").resolve())
     for check_name in ("check.py", "check.sh", "check.ps1"):
         protected_files.add((task / check_name).resolve())
     return resolved in protected_files
@@ -383,6 +386,8 @@ def handle(
         reason = check_pre_tool(tool_name, tool_args, task, shared, checkout)
         if reason:
             increment_stat(journal, "hook_blocks")
+            if reason.startswith("STOP.md is present"):
+                increment_stat(journal, "stop_guard_blocks")
             if backend == "claude":
                 return 0, {
                     "hookSpecificOutput": {

@@ -144,11 +144,11 @@ class UnifiedHookTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out["permissionDecision"], "deny")
 
-        # 2. Reading instructions redirected to scratch is allowed; writing to instructions is blocked
+        # 2. Reading instructions redirected to logs is allowed; writing to instructions is blocked
         code, out, err = hook.handle("codex", {
             "hook_event_name": "PreToolUse",
             "tool_name": "Bash",
-            "tool_input": {"command": "cat .swe-loop/task-01-demo/instructions/01-goal.md > scratch/copy.txt"},
+            "tool_input": {"command": "cat .swe-loop/task-01-demo/instructions/01-goal.md > logs/copy.txt"},
         })
         self.assertEqual((code, out, err), (0, None, None))
 
@@ -159,14 +159,14 @@ class UnifiedHookTests(unittest.TestCase):
         })
         self.assertEqual(code, 2)
 
-        # 2a. Non-.swe-loop repo files with similar names and task progress/scratch files are allowed
+        # 2a. Non-.swe-loop repo files with similar names and task progress/logs files are allowed
         for allowed_cmd in (
             "sed -i 's/a/b/' scripts/check.sh",
             "echo x > src/loop.py",
             "rm tests/hook.py",
             "echo x > docs/instructions/setup.md",
             "echo x > .swe-loop/task-01-demo/progress/01-loop.md",
-            "echo x > .swe-loop/task-01-demo/scratch/check.py",
+            "echo x > .swe-loop/task-01-demo/logs/check.py",
         ):
             self.assertEqual(
                 hook.handle("codex", {
@@ -350,7 +350,7 @@ class UnifiedHookTests(unittest.TestCase):
         self.assertIn("progress/", out["reason"])
 
     def test_run_check_timeout_and_last_check_log(self) -> None:
-        log_path = self.task / "scratch" / "last-check.log"
+        log_path = self.task / "logs" / "last-check.log"
         fail_cmd = f'"{sys.executable}" -c "import sys; print(\'traceback line 1\'); print(\'SWE_LOOP_METRIC=1/5\'); sys.exit(1)"'
         fail_res = loop.run_check(fail_cmd, self.checkout, os.environ.copy(), timeout_s=10, log_path=log_path)
         self.assertEqual(fail_res.exit_code, 1)
@@ -436,9 +436,14 @@ class UnifiedHookTests(unittest.TestCase):
         self,
         args: list[str],
         extra_env: dict[str, str] | None = None,
+        with_verify: bool = True,
     ) -> subprocess.CompletedProcess[str]:
         shutil.copyfile(TEMPLATES / "loop.py", self.shared / "loop.py")
         shutil.copyfile(TEMPLATES / "hook.py", self.shared / "hook.py")
+        if with_verify:
+            shutil.copyfile(TEMPLATES / "verify.md", self.shared / "verify.md")
+        else:
+            (self.shared / "verify.md").unlink(missing_ok=True)
         env = {
             k: v
             for k, v in os.environ.items()
@@ -455,194 +460,276 @@ class UnifiedHookTests(unittest.TestCase):
             check=False,
         )
 
-    def test_total_budget_enforced_across_batches(self) -> None:
-        count_file = self.task / "scratch" / "runs.txt"
-        agent_script = self.checkout / "mock_agent.py"
-        agent_script.write_text(
-            "import pathlib, sys\n"
-            f"p = pathlib.Path({str(count_file)!r})\n"
-            "p.parent.mkdir(parents=True, exist_ok=True)\n"
-            "with p.open('a', encoding='utf-8') as f: f.write('run\\n')\n",
+    def test_verify_md_protected_and_hook_bypass_for_verifier(self) -> None:
+        (self.shared / "verify.md").write_text("# verify\n", encoding="utf-8")
+        self._activate_env()
+        hook.handle("claude", {"hook_event_name": "UserPromptSubmit"})
+
+        # Executor cannot modify shared or task verify.md
+        edit_verify = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(self.shared / "verify.md")},
+        }
+        self.assertEqual(hook.handle("codex", edit_verify)[0], 2)
+        self.assertEqual(
+            hook.handle("codex", {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": "echo hacked > .swe-loop/verify.md"},
+            })[0],
+            2,
+        )
+
+        # SWE_LOOP_HOOK_BYPASS=1 silences hooks completely (for verifier isolation)
+        os.environ["SWE_LOOP_HOOK_BYPASS"] = "1"
+        try:
+            self.assertEqual(hook.handle("codex", edit_verify), (0, None, None))
+            self.assertEqual(
+                hook.handle("claude", {
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": f"Task workspace: {self.task}\n",
+                }),
+                (0, None, None),
+            )
+        finally:
+            os.environ.pop("SWE_LOOP_HOOK_BYPASS", None)
+
+    def test_stop_verifier_reject_then_accept_and_hook_isolation(self) -> None:
+        product = self.checkout / "app.txt"
+        product.write_text("buggy\n", encoding="utf-8")
+        trace_file = self.task / "logs" / "trace.jsonl"
+        mock_agent = self.checkout / "mock_exec_and_verify.py"
+        mock_agent.write_text(
+            "import json, os, pathlib, re, sys\n"
+            "prompt = sys.argv[-1]\n"
+            f"trace = pathlib.Path({str(trace_file)!r})\n"
+            "trace.parent.mkdir(parents=True, exist_ok=True)\n"
+            f"product = pathlib.Path({str(product)!r})\n"
+            "if prompt.startswith('Verification role: verifier'):\n"
+            "    m_rep = re.search(r'^Report file: (.+)$', prompt, re.M)\n"
+            "    report = pathlib.Path(m_rep.group(1).strip())\n"
+            "    has_hook_env = any(k in os.environ for k in ('SWE_LOOP_TASK_DIR', 'SWE_LOOP_SHARED_DIR', 'SWE_LOOP_JOURNAL_DIR'))\n"
+            "    bypass = os.environ.get('SWE_LOOP_HOOK_BYPASS')\n"
+            "    ok = product.read_text(encoding='utf-8').strip() == 'fixed'\n"
+            "    verdict = 'ACCEPT' if ok else 'REJECT'\n"
+            "    report.write_text(f'VERDICT: {verdict}\\nProduct state={product.read_text(encoding=\"utf-8\").strip()}\\n', encoding='utf-8')\n"
+            "    with trace.open('a', encoding='utf-8') as f:\n"
+            "        f.write(json.dumps({'role': 'verifier', 'has_hook_env': has_hook_env, 'bypass': bypass, 'verdict': verdict}) + '\\n')\n"
+            "else:\n"
+            "    task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
+            "    saw_feedback = 'Verification feedback:' in prompt\n"
+            "    if saw_feedback:\n"
+            "        product.write_text('fixed\\n', encoding='utf-8')\n"
+            "    (task / 'STOP.md').write_text('Status: done\\nClaimed complete.\\n', encoding='utf-8')\n"
+            "    with trace.open('a', encoding='utf-8') as f:\n"
+            "        f.write(json.dumps({'role': 'executor', 'saw_feedback': saw_feedback}) + '\\n')\n",
             encoding="utf-8",
         )
-        notify_log = self.task / "scratch" / "notify.jsonl"
-        notify_script = self.checkout / "notify_cb.py"
-        notify_script.write_text(
-            "import json, os, pathlib\n"
-            f"p = pathlib.Path({str(notify_log)!r})\n"
-            "d = json.loads(pathlib.Path(os.environ['SWE_LOOP_EVENT_FILE']).read_text(encoding='utf-8'))\n"
-            "with p.open('a', encoding='utf-8') as f:\n"
-            "    f.write(json.dumps({'kind': d['kind'], 'spent': d['total_spent'], 'rem': d['remaining_budget']}) + '\\n')\n",
-            encoding="utf-8",
-        )
-        notify_cmd = f'"{sys.executable}" "{notify_script}"'
-        env = {"SWE_LOOP_TOTAL_BUDGET": "3", "SWE_LOOP_NOTIFY_CMD": notify_cmd}
 
-        # Batch 1: N=2 -> runs 2, remaining=1
-        r1 = self._run_loop_subproc([self.task.name, "2", sys.executable, str(agent_script)], env)
-        self.assertEqual(r1.returncode, 0, r1.stderr)
-        self.assertEqual(len(count_file.read_text(encoding="utf-8").splitlines()), 2)
+        res = self._run_loop_subproc([self.task.name, "4", sys.executable, str(mock_agent)])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("reason=verified_done", res.stderr)
+        self.assertTrue((self.task / "STOP.md").is_file())
+        self.assertEqual(product.read_text(encoding="utf-8").strip(), "fixed")
+        self.assertEqual(len(list((self.task / "logs").glob("rejected-stop-*.md"))), 1)
 
-        # Batch 2: N=5 -> capped at remaining 1, total=3, reason=total_budget_exhausted
-        r2 = self._run_loop_subproc([self.task.name, "5", sys.executable, str(agent_script)], env)
-        self.assertEqual(r2.returncode, 0, r2.stderr)
-        self.assertIn("reason=total_budget_exhausted", r2.stderr)
-        self.assertEqual(len(count_file.read_text(encoding="utf-8").splitlines()), 3)
-
-        # Batch 3: N=2 -> 0 invocations launched, duplicate exhausted event skipped
-        r3 = self._run_loop_subproc([self.task.name, "2", sys.executable, str(agent_script)], env)
-        self.assertEqual(r3.returncode, 0, r3.stderr)
-        self.assertIn("used=0/2 reason=total_budget_exhausted", r3.stderr)
-        self.assertIn("notify skipped=duplicate", r3.stderr)
-        self.assertEqual(len(count_file.read_text(encoding="utf-8").splitlines()), 3)
-
-        events = [json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(events, [
-            {"kind": "budget", "spent": 2, "rem": 1},
-            {"kind": "total_budget_exhausted", "spent": 3, "rem": 0},
+        trace = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(trace, [
+            {"role": "executor", "saw_feedback": False},
+            {"role": "verifier", "has_hook_env": False, "bypass": "1", "verdict": "REJECT"},
+            {"role": "executor", "saw_feedback": True},
+            {"role": "verifier", "has_hook_env": False, "bypass": "1", "verdict": "ACCEPT"},
         ])
+        ledger = [json.loads(line) for line in (self.task / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(ledger), 2)
+        self.assertEqual(ledger[0]["verify_verdict"], "reject")
+        self.assertFalse(ledger[0]["stop_file"])
+        self.assertEqual(ledger[1]["verify_verdict"], "accept")
+        self.assertEqual(ledger[1]["reason"], "verified_done")
 
-    def test_codex_queue_notification_dedup_and_env_isolation(self) -> None:
-        leaked_file = self.task / "scratch" / "leaked.json"
-        agent_script = self.checkout / "ep_stop.py"
-        agent_script.write_text(
-            "import json, os, pathlib\n"
-            "task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
-            "leaked = sorted(k for k in os.environ if k in {'SWE_LOOP_CODEX_THREAD', 'SWE_LOOP_CODEX_EXE', 'SWE_LOOP_CODEX_REMOTE', 'SWE_LOOP_NOTIFY_CMD', 'SWE_LOOP_TOTAL_BUDGET'})\n"
-            f"p = pathlib.Path({str(leaked_file)!r})\n"
+    def test_stop_verifier_deterministic_check_reject_and_reject_limit(self) -> None:
+        calls_file = self.task / "logs" / "calls.jsonl"
+        mock_agent = self.checkout / "mock_always_stop.py"
+        mock_agent.write_text(
+            "import json, os, pathlib, sys\n"
+            "prompt = sys.argv[-1]\n"
+            f"p = pathlib.Path({str(calls_file)!r})\n"
             "p.parent.mkdir(parents=True, exist_ok=True)\n"
-            "p.write_text(json.dumps(leaked), encoding='utf-8')\n"
-            "(task / 'questions').mkdir(exist_ok=True)\n"
-            "(task / 'questions' / '001-api.md').write_text('Open question\\n', encoding='utf-8')\n"
-            "(task / 'STOP.md').write_text('Status: done\\nClaimed complete for review.\\n', encoding='utf-8')\n",
+            "role = 'verifier' if prompt.startswith('Verification role: verifier') else 'executor'\n"
+            "with p.open('a', encoding='utf-8') as f: f.write(json.dumps(role) + '\\n')\n"
+            "if role == 'executor':\n"
+            "    task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
+            "    (task / 'STOP.md').write_text('Status: done\\nClaimed complete.\\n', encoding='utf-8')\n",
             encoding="utf-8",
         )
-        codex_calls = self.task / "scratch" / "codex_calls.jsonl"
-        mock_codex_py = self.checkout / "mock_codex.py"
-        mock_codex_py.write_text(
-            "import json, pathlib, sys\n"
-            f"p = pathlib.Path({str(codex_calls)!r})\n"
-            "p.parent.mkdir(parents=True, exist_ok=True)\n"
-            "with p.open('a', encoding='utf-8') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-            "print('Queued mock message')\n",
+        fail_check = self.checkout / "fail_check.py"
+        fail_check.write_text("import sys; print('SWE_LOOP_METRIC=0/2'); sys.exit(1)\n", encoding="utf-8")
+
+        res = self._run_loop_subproc(
+            [self.task.name, "5", sys.executable, str(mock_agent)],
+            extra_env={"SWE_LOOP_CHECK_CMD": f'"{sys.executable}" "{fail_check}"'},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("reason=verify_reject_limit", res.stderr)
+        self.assertTrue((self.task / "STOP.md").is_file())
+        roles = [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines()]
+        # 2 rejections allowed + 3rd hits reject limit; zero verifier LLM calls spent
+        self.assertEqual(roles, ["executor", "executor", "executor"])
+        self.assertEqual(len(list((self.task / "logs").glob("rejected-stop-*.md"))), 2)
+
+    def test_stop_verifier_respects_blocked_dirty_worktree_and_disable_flag(self) -> None:
+        # 1. Status: blocked skips verifier completely
+        verifier_ran = self.task / "logs" / "verifier_ran.txt"
+        blocked_agent = self.checkout / "blocked_agent.py"
+        blocked_agent.write_text(
+            "import os, pathlib, sys\n"
+            "prompt = sys.argv[-1]\n"
+            "if prompt.startswith('Verification role: verifier'):\n"
+            f"    pathlib.Path({str(verifier_ran)!r}).write_text('yes', encoding='utf-8')\n"
+            "else:\n"
+            "    task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
+            "    (task / 'STOP.md').write_text('Status: blocked\\nNeed API credentials.\\n', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        r_blk = self._run_loop_subproc([self.task.name, "3", sys.executable, str(blocked_agent)])
+        self.assertEqual(r_blk.returncode, 0, r_blk.stderr)
+        self.assertIn("verify skipped", r_blk.stderr)
+        self.assertFalse(verifier_ran.exists())
+        self.assertTrue((self.task / "STOP.md").is_file())
+
+        # 2. Verifier modifying tracked git file fails closed as verify_escalated
+        (self.task / "STOP.md").unlink()
+        subprocess.run(["git", "init"], cwd=str(self.checkout), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        (self.checkout / "tracked.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "tracked.py"], cwd=str(self.checkout), check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "init"],
+            cwd=str(self.checkout), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
+        dirty_agent = self.checkout / "dirty_verifier_agent.py"
+        dirty_agent.write_text(
+            "import os, pathlib, re, sys\n"
+            "prompt = sys.argv[-1]\n"
+            "if prompt.startswith('Verification role: verifier'):\n"
+            "    m_rep = re.search(r'^Report file: (.+)$', prompt, re.M)\n"
+            "    pathlib.Path(m_rep.group(1).strip()).write_text('VERDICT: ACCEPT\\nLooks good.\\n', encoding='utf-8')\n"
+            f"    pathlib.Path({str(self.checkout / 'tracked.py')!r}).write_text('x = 999\\n', encoding='utf-8')\n"
+            "else:\n"
+            "    task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
+            "    (task / 'STOP.md').write_text('Status: done\\nReady.\\n', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        r_dirty = self._run_loop_subproc([self.task.name, "3", sys.executable, str(dirty_agent)])
+        self.assertEqual(r_dirty.returncode, 0, r_dirty.stderr)
+        self.assertIn("warning=verifier_modified_worktree", r_dirty.stderr)
+        self.assertIn("reason=verify_escalated", r_dirty.stderr)
+        last_entry = json.loads((self.task / "ledger.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+        self.assertTrue(last_entry["verify_dirty_worktree"])
+        self.assertEqual(last_entry["verify_verdict"], "escalate")
+
+        # 3. SWE_LOOP_DISABLE_VERIFY=1 bypasses verifier
+        (self.task / "STOP.md").unlink()
+        r_dis = self._run_loop_subproc(
+            [self.task.name, "3", sys.executable, str(blocked_agent).replace("blocked_agent.py", "dirty_verifier_agent.py")],
+            extra_env={"SWE_LOOP_DISABLE_VERIFY": "1"},
+        )
+        self.assertEqual(r_dis.returncode, 0, r_dis.stderr)
+        self.assertNotIn("verify invocation=", r_dis.stderr)
+        self.assertIn("reason=stop_file", r_dis.stderr)
+
+    def test_open_parent_stdin_does_not_hang_and_task_lock_blocks_concurrent_runner(self) -> None:
+        shutil.copyfile(TEMPLATES / "loop.py", self.shared / "loop.py")
+        shutil.copyfile(TEMPLATES / "hook.py", self.shared / "hook.py")
+        stdin_reader = self.checkout / "read_stdin.py"
+        stdin_reader.write_text("import sys; data = sys.stdin.read(); print('read_len', len(data))\n", encoding="utf-8")
+
+        # Parent holds stdin pipe OPEN (never closed); child must get DEVNULL EOF and finish quickly
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SWE_LOOP_")}
+        proc = subprocess.Popen(
+            [sys.executable, "-B", str(self.shared / "loop.py"), self.task.name, "1", sys.executable, str(stdin_reader)],
+            cwd=str(self.checkout),
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            code = proc.wait(timeout=10)
+            self.assertEqual(code, 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            if proc.stdin is not None:
+                proc.stdin.close()
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+
+        # Large prompt (>8KB) via file-backed stdin in run_agent_subprocess completes without pipe deadlock
+        big_payload = b"X" * 16384
+        res_big = loop.run_agent_subprocess(
+            [sys.executable, str(stdin_reader)],
+            self.checkout,
+            env,
+            stdin_bytes=big_payload,
+            timeout_s=10,
+        )
+        self.assertEqual(res_big.exit_code, 0)
+        self.assertFalse(res_big.timed_out)
+
+        # Concurrent runner against the same task is rejected immediately by task_lock
+        lock_path = self.task / "logs" / ".runner.lock"
+        with loop.task_lock(lock_path):
+            r_locked = self._run_loop_subproc([self.task.name, "1", sys.executable, str(stdin_reader)], with_verify=False)
+        self.assertEqual(r_locked.returncode, 2)
+        self.assertIn("another runner is already active", r_locked.stderr)
+
+    def test_verifier_claude_does_not_receive_executor_hook_settings(self) -> None:
+        argv_log = self.task / "logs" / "claude_argv.jsonl"
+        driver_py = self.checkout / "claude_driver.py"
+        driver_py.write_text(
+            "import json, os, pathlib, re, sys\n"
+            "args = sys.argv[1:]\n"
+            "prompt = args[-1] if args else ''\n"
+            "if not prompt or prompt == '-p':\n"
+            "    prompt = sys.stdin.read()\n"
+            f"log = pathlib.Path({str(argv_log)!r})\n"
+            "log.parent.mkdir(parents=True, exist_ok=True)\n"
+            "is_verifier = prompt.startswith('Verification role: verifier')\n"
+            "with log.open('a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps({'role': 'verifier' if is_verifier else 'executor', 'has_settings': '--settings' in args}) + '\\n')\n"
+            "if is_verifier:\n"
+            "    m = re.search(r'^Report file: (.+)$', prompt, re.M)\n"
+            "    pathlib.Path(m.group(1).strip()).write_text('VERDICT: ACCEPT\\nVerified.\\n', encoding='utf-8')\n"
+            "else:\n"
+            "    task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
+            "    (task / 'STOP.md').write_text('Status: done\\nDone.\\n', encoding='utf-8')\n",
             encoding="utf-8",
         )
         if os.name == "nt":
-            mock_codex = self.checkout / "mock_codex.ps1"
-            mock_codex.write_text(
-                f'& "{sys.executable}" "{mock_codex_py}" @args\nexit $LASTEXITCODE\n',
+            mock_claude = self.checkout / "mock-claude.ps1"
+            mock_claude.write_text(
+                f'& "{sys.executable}" "{driver_py}" @args\nexit $LASTEXITCODE\n',
                 encoding="utf-8",
             )
         else:
-            mock_codex = self.checkout / "mock_codex.sh"
-            mock_codex.write_text(
-                f'#!/usr/bin/env bash\nexec "{sys.executable}" "{mock_codex_py}" "$@"\n',
+            mock_claude = self.checkout / "mock-claude.sh"
+            mock_claude.write_text(
+                f'#!/usr/bin/env bash\nexec "{sys.executable}" "{driver_py}" "$@"\n',
                 encoding="utf-8",
             )
-            mock_codex.chmod(0o755)
+            mock_claude.chmod(0o755)
 
-        env = {
-            "SWE_LOOP_CODEX_THREAD": "01a2a56b-test-thread",
-            "SWE_LOOP_CODEX_EXE": str(mock_codex),
-            "SWE_LOOP_CODEX_REMOTE": "ws://127.0.0.1:4321",
-            "SWE_LOOP_TOTAL_BUDGET": "5",
-        }
-        r1 = self._run_loop_subproc([self.task.name, "3", sys.executable, str(agent_script)], env)
-        self.assertEqual(r1.returncode, 0, r1.stderr)
-        self.assertIn("notify kind=stop_review", r1.stderr)
-        self.assertEqual(json.loads(leaked_file.read_text(encoding="utf-8")), [])
-
-        calls = [json.loads(line) for line in codex_calls.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(len(calls), 1)
-        argv = calls[0]
-        self.assertEqual(argv[:3], ["queue", "--thread", "01a2a56b-test-thread"])
-        self.assertEqual(argv[3], "--message")
-        self.assertIn("[swe-loop event: stop_review]", argv[4])
-        self.assertIn("001-api.md", argv[4])
-        self.assertIn("Status: done", argv[4])
-        self.assertIn("remaining=4", argv[4])
-        self.assertEqual(argv[5:], ["--remote", "ws://127.0.0.1:4321"])
-        self.assertNotIn("--resume", argv)
-
-        event = json.loads((self.task / "scratch" / "last-event.json").read_text(encoding="utf-8"))
-        self.assertTrue(event["delivered"])
-        self.assertEqual(event["kind"], "stop_review")
-        self.assertEqual(event["new_questions"], ["001-api.md"])
-
-        # Re-running with unchanged STOP.md skips duplicate notification
-        r2 = self._run_loop_subproc([self.task.name, "3", sys.executable, str(agent_script)], env)
-        self.assertEqual(r2.returncode, 0, r2.stderr)
-        self.assertIn("notify skipped=duplicate", r2.stderr)
-        self.assertEqual(len(codex_calls.read_text(encoding="utf-8").splitlines()), 1)
-
-        # Updating STOP.md content creates a new fingerprint and notifies again
-        (self.task / "STOP.md").write_text("Status: blocked\nNeed human approval.\n", encoding="utf-8")
-        r3 = self._run_loop_subproc([self.task.name, "3", sys.executable, str(agent_script)], env)
-        self.assertEqual(r3.returncode, 0, r3.stderr)
-        self.assertEqual(len(codex_calls.read_text(encoding="utf-8").splitlines()), 2)
-
-    def test_notify_failure_preserves_exit_and_interrupt_suppresses_notify(self) -> None:
-        fail_agent = self.checkout / "fail_agent.py"
-        fail_agent.write_text("import sys; sys.exit(7)\n", encoding="utf-8")
-        env = {
-            "SWE_LOOP_CODEX_THREAD": "thread-fail",
-            "SWE_LOOP_CODEX_EXE": str(self.checkout / "missing-codex-bin"),
-        }
-        r1 = self._run_loop_subproc([self.task.name, "2", sys.executable, str(fail_agent)], env)
-        self.assertEqual(r1.returncode, 7)
-        self.assertIn("notify kind=backend_error", r1.stderr)
-        self.assertIn("status=failed", r1.stderr)
-        event = json.loads((self.task / "scratch" / "last-event.json").read_text(encoding="utf-8"))
-        self.assertFalse(event["delivered"])
-        self.assertEqual(event["kind"], "backend_error")
-
-        # Interrupt must never emit a notification
-        from unittest import mock
-
-        (self.task / "scratch" / "last-event.json").unlink()
-        notify_marker = self.task / "scratch" / "should_not_exist.txt"
-        real_popen = subprocess.Popen
-
-        class InterruptingPopen(real_popen):
-            def wait(self, *args, **kwargs):
-                if kwargs.get("timeout") is None:
-                    time.sleep(0.05)
-                    raise KeyboardInterrupt()
-                return super().wait(*args, **kwargs)
-
-        def popen_factory(*args, **kwargs):
-            cmd_arg = args[0] if args else kwargs.get("args")
-            if isinstance(cmd_arg, list) and cmd_arg and str(cmd_arg[0]).lower() == "taskkill.exe":
-                return real_popen(*args, **kwargs)
-            return InterruptingPopen(*args, **kwargs)
-
-        orig_file = loop.__file__
-        orig_argv = list(sys.argv)
-        saved_notify = os.environ.get("SWE_LOOP_NOTIFY_CMD")
-        try:
-            loop.__file__ = str(self.shared / "loop.py")
-            os.environ["SWE_LOOP_NOTIFY_CMD"] = f'"{sys.executable}" -c "import pathlib; pathlib.Path({str(notify_marker)!r}).write_text(\'boom\')"'
-            sys.argv = [
-                str(self.shared / "loop.py"),
-                self.task.name,
-                "2",
-                sys.executable,
-                "-c",
-                "import time; time.sleep(30)",
-            ]
-            with mock.patch.object(loop.subprocess, "Popen", popen_factory):
-                exit_code = loop.main()
-        finally:
-            loop.__file__ = orig_file
-            sys.argv = orig_argv
-            if saved_notify is None:
-                os.environ.pop("SWE_LOOP_NOTIFY_CMD", None)
-            else:
-                os.environ["SWE_LOOP_NOTIFY_CMD"] = saved_notify
-
-        self.assertEqual(exit_code, 130)
-        self.assertFalse(notify_marker.exists())
-        self.assertFalse((self.task / "scratch" / "last-event.json").exists())
+        res = self._run_loop_subproc([self.task.name, "2", str(mock_claude)])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("reason=verified_done", res.stderr)
+        records = [json.loads(line) for line in argv_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records, [
+            {"role": "executor", "has_settings": True},
+            {"role": "verifier", "has_settings": False},
+        ])
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ rmdir "$target"
 install_skill
 install_skill
 [[ ! -e $target/install.sh && -f $target/agents/openai.yaml && -f $target/docs/design.md && -f $target/docs/planner.md && -f $target/docs/hooks.md ]]
-for name in loop.md loop.py hook.py loop.sh loop.ps1; do cmp "$target/templates/$name" "$src/templates/$name"; done
+for name in loop.md verify.md loop.py hook.py loop.sh loop.ps1; do cmp "$target/templates/$name" "$src/templates/$name"; done
 cp "$target/templates/loop.md" "$tmp/task.md"
 echo 'new revision' >> "$src/templates/loop.md"
 refuses 'Rerun with'
