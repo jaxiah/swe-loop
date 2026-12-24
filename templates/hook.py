@@ -321,10 +321,10 @@ def check_pre_tool(
                 "STOP.md is present in your Task workspace. Do not start new shell commands; "
                 "save a concise checkpoint in progress/ and exit cleanly."
             )
-        if os.environ.get("SWE_LOOP_ALLOW_GIT_PUSH") != "1" and GIT_DANGEROUS_RE.search(command):
+        if GIT_DANGEROUS_RE.search(command):
             return (
                 "Blocked by swe-loop hook: unauthorized git push/merge/reset --hard. "
-                "Obtain explicit human authorization (or set SWE_LOOP_ALLOW_GIT_PUSH=1)."
+                "Keep push/merge/reset under explicit human control outside the execution loop."
             )
         if shell_modifies_protected(command, task, shared):
             return (
@@ -355,17 +355,9 @@ def ensure_baseline(task: Path, checkout: Path, journal: Path) -> dict[str, obje
     return data
 
 
-def soft_limit_seconds() -> int:
-    raw = os.environ.get("SWE_LOOP_ITER_SOFT_LIMIT_S", "").strip()
-    if raw.isdigit() and int(raw) > 0:
-        return int(raw)
-    return 0
-
-
 def handle(
     backend: str,
     payload: dict[str, object],
-    now_epoch: float | None = None,
 ) -> tuple[int, dict[str, object] | None, str | None]:
     """Process one hook event. Returns (exit_code, stdout_json, stderr_msg)."""
     ctx = resolve_context(payload)
@@ -424,18 +416,6 @@ def handle(
                 if "STOP.md" in current_state:
                     msg += " STOP.md is present. Follow the task stop protocol now."
                 reminders.append(msg)
-
-        limit = soft_limit_seconds()
-        soft_marker = journal / "soft-limit.json"
-        if limit > 0 and not soft_marker.exists():
-            started = float(baseline.get("started_epoch", 0))
-            current_t = now_epoch if now_epoch is not None else time.time()
-            if started > 0 and (current_t - started) >= limit:
-                if write_once(soft_marker, {"soft_limit_s": limit}):
-                    reminders.append(
-                        f"Soft iteration time limit ({limit}s) reached. "
-                        "Save a clean checkpoint in progress/ and exit soon."
-                    )
 
         if not reminders:
             return 0, None, None

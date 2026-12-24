@@ -23,7 +23,7 @@ You are a fresh coding-agent session working on one task from the project checko
 - **Exploration / optimization tasks:** Run bounded experiments against the stated baseline and hypotheses. Reproducible negative findings count as progress.
 - **Verification discipline:** Use the task's `Fast loop` for rapid edit-test cycles; run full acceptance checks and nearby edge/reverse cases from the normal user-facing entry point before claiming completion. Bind every reported result to the exact artifact/revision it tested—never report forecasts or prior builds as current evidence.
 - **Scope and authority:** Stay inside `instructions/` and `Out of Scope`. Never modify `instructions/`, `check.*`, shared `loop.*`, `verify.md`, or `hook.py`. Never push, merge, deploy, or take unauthorized external actions. Clean up temporary processes/files you start.
-- **Async responsiveness:** Recheck `instructions/` and `STOP.md` before costly runs, after long commands, and before claiming completion. Follow tool-boundary state-change or soft time-limit reminders promptly.
+- **Async responsiveness:** Recheck `instructions/` and `STOP.md` before costly runs, after long commands, and before claiming completion. Follow tool-boundary state-change reminders promptly.
 
 ## 3. Persist and exit
 

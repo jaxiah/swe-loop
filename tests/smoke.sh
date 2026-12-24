@@ -16,9 +16,8 @@ set -eu
 [[ "$PWD" -ef "$CHECKOUT" ]]
 [[ $# == 3 && $1 == --model && $2 == 'model with spaces' ]]
 [[ -n "${SWE_LOOP_TASK_DIR:-}" && -n "${SWE_LOOP_SHARED_DIR:-}" && -n "${SWE_LOOP_SESSION_STARTED:-}" ]]
-for name in SWE_LOOP_BASH_EXE SWE_LOOP_BUDGET SWE_LOOP_CHECK_CMD SWE_LOOP_CHECK_TIMEOUT_S \
-    SWE_LOOP_DISABLE_HOOKS SWE_LOOP_DISABLE_VERIFY SWE_LOOP_ITER SWE_LOOP_ITER_TIMEOUT_S \
-    SWE_LOOP_MAX_STALL SWE_LOOP_PS_ENGINE SWE_LOOP_RAW_ARGS SWE_LOOP_STOP_ON_CHECK_PASS; do
+for name in SWE_LOOP_BASH_EXE SWE_LOOP_BUDGET SWE_LOOP_CHECK_CMD \
+    SWE_LOOP_ITER SWE_LOOP_ITER_TIMEOUT_S SWE_LOOP_MAX_STALL SWE_LOOP_PS_ENGINE SWE_LOOP_RAW_ARGS; do
     [[ -z "${!name+x}" ]]
 done
 [[ "$3" == "Task workspace: "*$'\n'"Shared workspace: "*$'\n'* ]]
@@ -29,7 +28,6 @@ fi
 printf '%s\n' "$$" >> "$TASK/calls"
 case "${MODE:-normal}" in
     trace)
-        [[ "$SWE_LOOP_ITER_SOFT_LIMIT_S" == 30 && "$SWE_LOOP_ALLOW_GIT_PUSH" == 1 ]]
         call=$(wc -l < "$TASK/calls")
         printf '%s' "$3" > "$TASK/prompt-$((call))" ;;
     check_pass) printf 'changed\n' > "$CHECKOUT/product.txt" ;;
@@ -208,12 +206,13 @@ check_launcher() {
     rm "$TASK/STOP.md"
     echo "PASS $name: check verdict still recorded when agent writes STOP.md"
 
-    MODE=check_stall SWE_LOOP_STOP_ON_CHECK_PASS=0 \
+    MODE=check_stall \
         SWE_LOOP_CHECK_CMD='echo "SWE_LOOP_METRIC=passing"; exit 0' \
         "${launcher[@]}" "$TASK_NAME" 2 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
-    check_report 2 2 budget 0
-    [[ $(tail -n 2 "$TASK/seen-prompts.txt") == $'Check status: last_exit=1 metric=3/6\nCheck status: last_exit=0 metric=passing' ]]
-    echo "PASS $name: restart restores the failed check and an in-batch pass replaces it"
+    check_report 1 2 check_passed 0
+    [[ $(tail -n 1 "$TASK/seen-prompts.txt") == 'Check status: last_exit=1 metric=3/6' ]]
+    rm "$TASK/STOP.md"
+    echo "PASS $name: restart restores the failed check and passing stops cleanly"
 
     MODE=check_stall SWE_LOOP_MAX_STALL=1 SWE_LOOP_CHECK_CMD='
         if (( SWE_LOOP_ITER == 1 )); then
@@ -249,10 +248,7 @@ check_launcher() {
     for limit in 5 10; do
         rm -f "$TASK/calls" "$TASK/ledger.jsonl"
         MODE=trace SWE_LOOP_ITER=99 SWE_LOOP_BUDGET="$limit" \
-            SWE_LOOP_ITER_SOFT_LIMIT_S=30 SWE_LOOP_ALLOW_GIT_PUSH=1 \
-            SWE_LOOP_MAX_STALL=20 SWE_LOOP_ITER_TIMEOUT_S=60 SWE_LOOP_CHECK_TIMEOUT_S=30 \
-            SWE_LOOP_DISABLE_HOOKS=1 \
-            SWE_LOOP_STOP_ON_CHECK_PASS=1 \
+            SWE_LOOP_MAX_STALL=20 SWE_LOOP_ITER_TIMEOUT_S=60 \
             SWE_LOOP_CHECK_CMD='test -z "${SWE_LOOP_BUDGET+x}${SWE_LOOP_JOURNAL_DIR+x}" || exit 7; echo "SWE_LOOP_METRIC=checked-${SWE_LOOP_ITER:?}"; exit 1' \
             "${launcher[@]}" "$TASK_NAME" "$limit" bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
         check_report "$limit" "$limit" budget 0

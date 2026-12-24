@@ -112,9 +112,8 @@ $ErrorActionPreference = 'Stop'
 $checkout, $shared, $task, $mode, $option, $model, $promptText = $args
 if ($args.Count -ne 7 -or $PWD.Path -ne $checkout -or $option -ne '--model' -or $model -ne 'model with spaces') { exit 8 }
 if ($env:SWE_LOOP_TASK_DIR -ne $task -or $env:SWE_LOOP_SHARED_DIR -ne $shared -or !$env:SWE_LOOP_SESSION_STARTED) { exit 11 }
-foreach ($name in 'SWE_LOOP_BASH_EXE','SWE_LOOP_BUDGET','SWE_LOOP_CHECK_CMD','SWE_LOOP_CHECK_TIMEOUT_S',
-    'SWE_LOOP_DISABLE_HOOKS','SWE_LOOP_DISABLE_VERIFY','SWE_LOOP_ITER','SWE_LOOP_ITER_TIMEOUT_S',
-    'SWE_LOOP_MAX_STALL','SWE_LOOP_PS_ENGINE','SWE_LOOP_RAW_ARGS','SWE_LOOP_STOP_ON_CHECK_PASS') {
+foreach ($name in 'SWE_LOOP_BASH_EXE','SWE_LOOP_BUDGET','SWE_LOOP_CHECK_CMD',
+    'SWE_LOOP_ITER','SWE_LOOP_ITER_TIMEOUT_S','SWE_LOOP_MAX_STALL','SWE_LOOP_PS_ENGINE','SWE_LOOP_RAW_ARGS') {
     if (Test-Path -LiteralPath "Env:$name") { exit 12 }
 }
 $expectedHead = "Task workspace: $task`nShared workspace: $shared"
@@ -275,10 +274,8 @@ exit 1
 
     $savedBudget = $env:SWE_LOOP_BUDGET
     $savedIter = $env:SWE_LOOP_ITER
-    $savedStopOnPass = $env:SWE_LOOP_STOP_ON_CHECK_PASS
     try {
         $env:SWE_LOOP_MAX_STALL = $null
-        $env:SWE_LOOP_STOP_ON_CHECK_PASS = '1'
         $env:SWE_LOOP_ITER = '99'
         $trace = Join-Path $task 'prompt-trace'
         $env:SWE_LOOP_CHECK_CMD = 'if ($env:SWE_LOOP_BUDGET -or $env:SWE_LOOP_JOURNAL_DIR) { exit 7 }; Write-Output "SWE_LOOP_METRIC=checked-$env:SWE_LOOP_ITER"; exit 1'
@@ -313,7 +310,6 @@ exit 1
     } finally {
         $env:SWE_LOOP_CHECK_CMD = $savedCheck
         $env:SWE_LOOP_MAX_STALL = $savedStall
-        $env:SWE_LOOP_STOP_ON_CHECK_PASS = $savedStopOnPass
         $env:SWE_LOOP_ITER = $savedIter
         $env:SWE_LOOP_BUDGET = $savedBudget
     }

@@ -41,8 +41,6 @@ class UnifiedHookTests(unittest.TestCase):
                 "SWE_LOOP_SHARED_DIR",
                 "SWE_LOOP_SESSION_STARTED",
                 "SWE_LOOP_JOURNAL_DIR",
-                "SWE_LOOP_ITER_SOFT_LIMIT_S",
-                "SWE_LOOP_ALLOW_GIT_PUSH",
             )
         }
         self.addCleanup(self._restore_env)
@@ -59,8 +57,6 @@ class UnifiedHookTests(unittest.TestCase):
         os.environ["SWE_LOOP_SHARED_DIR"] = str(self.shared)
         os.environ["SWE_LOOP_SESSION_STARTED"] = str(started if started is not None else int(time.time()))
         os.environ["SWE_LOOP_JOURNAL_DIR"] = str(self.journal)
-        os.environ.pop("SWE_LOOP_ITER_SOFT_LIMIT_S", None)
-        os.environ.pop("SWE_LOOP_ALLOW_GIT_PUSH", None)
 
     def test_silent_outside_swe_loop(self) -> None:
         for k in ("SWE_LOOP_TASK_DIR", "SWE_LOOP_SHARED_DIR", "SWE_LOOP_JOURNAL_DIR"):
@@ -236,11 +232,6 @@ class UnifiedHookTests(unittest.TestCase):
                 2,
                 blocked_git,
             )
-        push_payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git push origin main"}}
-        os.environ["SWE_LOOP_ALLOW_GIT_PUSH"] = "1"
-        self.assertEqual(hook.handle("codex", push_payload)[0], 0)
-        os.environ.pop("SWE_LOOP_ALLOW_GIT_PUSH")
-
         # 4. STOP.md blocks shell commands but still allows writing progress/ checkpoint
         (self.task / "STOP.md").write_text("human pause\n", encoding="utf-8")
         shell_payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "pytest"}}
@@ -257,7 +248,7 @@ class UnifiedHookTests(unittest.TestCase):
         stats = json.loads((self.journal / "stats.json").read_text(encoding="utf-8"))
         self.assertGreaterEqual(stats["hook_blocks"], 6)
 
-    def test_post_tool_state_changes_soft_limit_and_stats(self) -> None:
+    def test_post_tool_state_changes_and_stats(self) -> None:
         started = 1_700_000_000
         self._activate_env(started=started)
         hook.handle("claude", {"hook_event_name": "UserPromptSubmit"})
@@ -280,14 +271,8 @@ class UnifiedHookTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Task state changed", out["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(hook.handle("claude", {"hook_event_name": "PostToolUse"}), (0, None, None))
-
-        # Soft limit fires once
-        os.environ["SWE_LOOP_ITER_SOFT_LIMIT_S"] = "600"
-        code, out, err = hook.handle("codex", {"hook_event_name": "PostToolUse"}, now_epoch=started + 605)
-        self.assertIn("Soft iteration time limit (600s) reached", out["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(hook.handle("codex", {"hook_event_name": "PostToolUse"}, now_epoch=started + 610), (0, None, None))
         stats = json.loads((self.journal / "stats.json").read_text(encoding="utf-8"))
-        self.assertEqual(stats["hook_notices"], 3)
+        self.assertEqual(stats["hook_notices"], 2)
 
     def test_stop_hook_bounces_once_when_code_changed_without_progress(self) -> None:
         subprocess.run(["git", "init"], cwd=str(self.checkout), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -628,11 +613,11 @@ class UnifiedHookTests(unittest.TestCase):
         self.assertTrue(last_entry["verify_dirty_worktree"])
         self.assertEqual(last_entry["verify_verdict"], "escalate")
 
-        # 3. SWE_LOOP_DISABLE_VERIFY=1 bypasses verifier
+        # 3. Omitting verify.md disables verifier cleanly
         (self.task / "STOP.md").unlink()
         r_dis = self._run_loop_subproc(
-            [self.task.name, "3", sys.executable, str(blocked_agent).replace("blocked_agent.py", "dirty_verifier_agent.py")],
-            extra_env={"SWE_LOOP_DISABLE_VERIFY": "1"},
+            [self.task.name, "3", sys.executable, str(dirty_agent)],
+            with_verify=False,
         )
         self.assertEqual(r_dis.returncode, 0, r_dis.stderr)
         self.assertNotIn("verify invocation=", r_dis.stderr)

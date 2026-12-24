@@ -93,17 +93,13 @@ Use `-` in the model slot to set only effort; put `--yolo` immediately after `co
 
 | Variable | Effect |
 | --- | --- |
-| `SWE_LOOP_CHECK_CMD` | External acceptance command run from `<checkout>` after each `exit 0` invocation (in the launcher's shell). Writes full output to `<task>/logs/last-check.log`, reads optional `SWE_LOOP_METRIC=...` (for stall comparison) and `SWE_LOOP_CHECK_SUMMARY=...` (for next prompt `Check status:`), and carries forward failed results on restart. |
-| `SWE_LOOP_CHECK_TIMEOUT_S` | Positive seconds (default `300`) bounding `SWE_LOOP_CHECK_CMD`; kills check process tree and records `exit=124`. |
-| `SWE_LOOP_STOP_ON_CHECK_PASS` | `1` (default) writes `STOP.md` and exits `reason=check_passed` on check exit `0`; set `0` to continue. |
+| `SWE_LOOP_CHECK_CMD` | External acceptance command run from `<checkout>` after each `exit 0` invocation (in the launcher's shell; bounded by 300s or `SWE_LOOP_ITER_TIMEOUT_S`). Writes full output to `<task>/logs/last-check.log`, reads optional `SWE_LOOP_METRIC=...` (for stall comparison) and `SWE_LOOP_CHECK_SUMMARY=...` (for next prompt `Check status:`), carries forward failed results on restart, and stops with `reason=check_passed` on exit `0`. |
 | `SWE_LOOP_MAX_STALL` | Positive integer. Writes `STOP.md` (`reason=stalled`) after this many consecutive repeats of an identical failing `(exit, metric)` following its first occurrence. |
 | `SWE_LOOP_ITER_TIMEOUT_S` | Positive seconds. Hard per-invocation wall-clock timeout for executor and verifier; kills process tree and exits `124` (`reason=iter_timeout`). |
-| `SWE_LOOP_ITER_SOFT_LIMIT_S` | Positive seconds. Emits a one-time wrap-up reminder via `hook.py` at tool return boundaries. |
-| `SWE_LOOP_DISABLE_VERIFY` | Set `1` to disable the stop-boundary verifier even when `verify.md` is present. Otherwise, executor-claimed completion `STOP.md` files are checked (deterministically if `SWE_LOOP_CHECK_CMD` failed, else by a fresh same-model verifier with executor hooks bypassed); `REJECT` archives `STOP.md` to `logs/rejected-stop-*.md` and continues within budget `N` (max 2 rejections); `ACCEPT`, `ESCALATE`, `Status: blocked`, human pauses, or verifier failures park fail-closed. |
-| `SWE_LOOP_DISABLE_HOOKS` | Set `1` to disable automatic `--settings` hook wiring for Claude Code. |
-| `SWE_LOOP_ALLOW_GIT_PUSH` | Set `1` to allow `git push` / `merge` / `reset --hard` through `hook.py`. |
 
-`loop.py` acquires `<task>/logs/.runner.lock` to prevent overlapping runners on the same task, flushes `ledger.jsonl` after every invocation, and cleans up child process trees on `SIGINT`/`SIGTERM` (`reason=interrupted`).
+Automatic file-driven guardrails (no extra knobs):
+- **Stop Verifier**: active whenever `.swe-loop/verify.md` (or `<task>/verify.md`) exists. Checks executor-claimed completion `STOP.md` files (deterministically if `SWE_LOOP_CHECK_CMD` failed, else via a fresh same-model verifier with executor hooks bypassed); `REJECT` archives `STOP.md` to `logs/rejected-stop-*.md` and continues within `N` (max 2 rejections); `ACCEPT`, `ESCALATE`, `Status: blocked`, human pauses, or verifier failures park fail-closed.
+- **Hooks & locking**: `.swe-loop/hook.py` is auto-wired for Claude Code executor runs (and initialized per project for Codex/Copilot); `loop.py` acquires `<task>/logs/.runner.lock`, flushes `ledger.jsonl` after every invocation, and cleans up child process trees on `SIGINT`/`SIGTERM` (`reason=interrupted`).
 
 ## Tests
 

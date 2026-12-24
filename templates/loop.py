@@ -44,14 +44,10 @@ RUNNER_ONLY_ENV = {
     "SWE_LOOP_BASH_EXE",
     "SWE_LOOP_BUDGET",
     "SWE_LOOP_CHECK_CMD",
-    "SWE_LOOP_CHECK_TIMEOUT_S",
-    "SWE_LOOP_DISABLE_HOOKS",
-    "SWE_LOOP_DISABLE_VERIFY",
     "SWE_LOOP_ITER",
     "SWE_LOOP_ITER_TIMEOUT_S",
     "SWE_LOOP_MAX_STALL",
     "SWE_LOOP_PS_ENGINE",
-    "SWE_LOOP_STOP_ON_CHECK_PASS",
 }
 
 
@@ -483,8 +479,6 @@ def read_last_check(ledger_path: Path) -> CheckResult | None:
 
 
 def resolve_verify_protocol(task: Path, shared_dir: Path) -> Path | None:
-    if os.environ.get("SWE_LOOP_DISABLE_VERIFY") == "1":
-        return None
     for candidate in (task / "verify.md", shared_dir / "verify.md"):
         if candidate.is_file():
             return candidate
@@ -746,14 +740,9 @@ def main() -> int:
 
     task_arg, budget, agent = argv[0], int(argv[1]), argv[2]
     iter_timeout = parse_positive_int("SWE_LOOP_ITER_TIMEOUT_S")
-    check_timeout = parse_positive_int("SWE_LOOP_CHECK_TIMEOUT_S") or DEFAULT_CHECK_TIMEOUT_S
+    check_timeout = max(DEFAULT_CHECK_TIMEOUT_S, iter_timeout) if iter_timeout else DEFAULT_CHECK_TIMEOUT_S
     max_stall = parse_positive_int("SWE_LOOP_MAX_STALL")
     check_cmd = os.environ.get("SWE_LOOP_CHECK_CMD", "")
-    stop_on_pass_raw = os.environ.get("SWE_LOOP_STOP_ON_CHECK_PASS", "")
-    if stop_on_pass_raw not in ("", "0", "1"):
-        eprint("[swe-loop] invalid SWE_LOOP_STOP_ON_CHECK_PASS: use 0 or 1")
-        return 2
-    stop_on_check_pass = stop_on_pass_raw != "0"
 
     shared_dir = Path(__file__).resolve().parent
     checkout = shared_dir.parent
@@ -768,7 +757,6 @@ def main() -> int:
     if (
         family == "claude"
         and not raw_mode
-        and os.environ.get("SWE_LOOP_DISABLE_HOOKS") != "1"
         and "--settings" not in executor_backend_args
         and hook_py.is_file()
     ):
@@ -941,21 +929,17 @@ def main() -> int:
 
                 if check_exit is not None:
                     if check_exit == 0:
-                        previous_failure = None
-                        stall_count = 0
-                        if stop_on_check_pass:
-                            stop_file.write_text(
-                                f"# Stopped by swe-loop: check_passed\n\n"
-                                f"SWE_LOOP_CHECK_CMD exited 0.\nMetric: {metric}\n\n"
-                                f"Review artifacts independently before accepting or resuming.\n",
-                                encoding="utf-8",
-                            )
-                            entry["stop_file"] = True
-                            entry["reason"] = "check_passed"
-                            write_ledger(ledger_path, entry)
-                            eprint(f"[swe-loop] batch used={i}/{budget} reason=check_passed")
-                            return 0
+                        stop_file.write_text(
+                            f"# Stopped by swe-loop: check_passed\n\n"
+                            f"SWE_LOOP_CHECK_CMD exited 0.\nMetric: {metric}\n\n"
+                            f"Review artifacts independently before accepting or resuming.\n",
+                            encoding="utf-8",
+                        )
+                        entry["stop_file"] = True
+                        entry["reason"] = "check_passed"
                         write_ledger(ledger_path, entry)
+                        eprint(f"[swe-loop] batch used={i}/{budget} reason=check_passed")
+                        return 0
                     else:
                         failure = (check_exit, metric)
                         if failure == previous_failure:
