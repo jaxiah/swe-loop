@@ -1,4 +1,4 @@
-# Thin wrapper around loop.py for PowerShell 7 and Windows PowerShell 5.1.
+# Thin wrapper around loop.py for Windows PowerShell 5.1.
 # Copy into <checkout>/.swe-loop/ beside loop.py and loop.md.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false

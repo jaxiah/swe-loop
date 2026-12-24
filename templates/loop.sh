@@ -20,11 +20,20 @@ case "${OSTYPE:-}" in
     msys*|cygwin*)
         script=$(cygpath -m -- "$script")
         export SWE_LOOP_BASH_EXE=$(cygpath -m -- "$(command -v bash)")
-        if (( ${#args[@]} >= 1 )) && [[ -d ${args[0]} ]]; then
-            args[0]=$(cygpath -m -- "${args[0]}")
+        task_idx=0
+        if (( ${#args[@]} >= 1 )); then
+            if [[ ${args[0]} == --timeout ]]; then
+                task_idx=2
+            elif [[ ${args[0]} == --timeout=* ]]; then
+                task_idx=1
+            fi
         fi
-        if (( ${#args[@]} >= 3 )) && [[ -e ${args[2]} ]]; then
-            args[2]=$(cygpath -m -- "${args[2]}")
+        agent_idx=$((task_idx + 2))
+        if (( ${#args[@]} > task_idx )) && [[ -d ${args[task_idx]} ]]; then
+            args[task_idx]=$(cygpath -m -- "${args[task_idx]}")
+        fi
+        if (( ${#args[@]} > agent_idx )) && [[ -e ${args[agent_idx]} ]]; then
+            args[agent_idx]=$(cygpath -m -- "${args[agent_idx]}")
         fi
         ;;
     *)

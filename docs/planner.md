@@ -81,8 +81,8 @@ Test external behavior, not implementation details. Every criterion must be bina
 
 Present a concise review brief (~10 lines) and wait for human approval before running:
 - Goal & milestone boundary, AC summary (`fast` / `full`), and key `Out of Scope` exclusions
-- Backend, model, effort, permission mode (`--yolo` only if authorized), finite budget `N`, optional `SWE_LOOP_ITER_TIMEOUT_S`, plus automatic stop verifier (`verify.md`) and `hook.py`
-- Exact launch command (`bash .swe-loop/loop.sh ...` or `pwsh -NoProfile -File .swe-loop/loop.ps1 ...`)
+- Backend, model, effort, permission mode (`--yolo` only if authorized), finite budget `N`, optional `--timeout SECONDS`, plus automatic stop verifier (`verify.md`) and `hook.py`
+- Exact launch command (`bash .swe-loop/loop.sh [--timeout SECONDS] ...` or `powershell.exe -NoProfile -File .swe-loop/loop.ps1 [--timeout SECONDS] ...`)
 
 ## 6. Review asynchronously, steer, and distill
 

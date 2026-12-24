@@ -85,7 +85,7 @@ Key execution mechanics:
 | Mechanism | Enforcement | Boundary |
 |---|---|---|
 | Finite batch & concurrency | `loop.py` loop cap `N` + per-task advisory lock (`logs/.runner.lock`) | Local single-machine advisory lock |
-| Timeouts & interrupts | `SWE_LOOP_ITER_TIMEOUT_S` + `SIGINT`/`SIGTERM` process-tree kill | Opt-in timeout; best-effort cleanup |
+| Timeouts & interrupts | Optional `--timeout SECONDS` + `SIGINT`/`SIGTERM` process-tree kill | Opt-in timeout; best-effort cleanup |
 | Executor hook guardrails | Project-local `hook.py` (Claude auto-wired; Codex/Copilot init) | Not an OS sandbox; bypassed for Planner & Verifier |
 | Stop-boundary verification | Fresh same-model verifier via `verify.md` (`VERDICT:` file contract) | Runs only on claimed completion; runs programmatic checks as tools; fail-closed on errors/edits/>2 rejections |
 | Human authority | Approval before launch; explicit review before merge/push/restart | Protocol + hook guardrails, not remote access control |

@@ -14,10 +14,10 @@ $stop = Join-Path $task 'STOP.md'
 $calls = Join-Path $task 'calls'
 $ledger = Join-Path $task 'ledger.jsonl'
 
-function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total, [string]$TaskArg = $taskName) {
+function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total, [string]$TaskArg = $taskName, [string[]]$LeadArgs = @()) {
     # Windows PowerShell wraps redirected native stderr in error records.
     $ErrorActionPreference = 'Continue'
-    $output = & $shell -NoProfile -File $launcher $TaskArg $Budget $shell -NoProfile -File $mock $checkout $shared $task $Mode --model 'model with spaces' 2>&1
+    $output = & $shell -NoProfile -File $launcher @LeadArgs $TaskArg $Budget $shell -NoProfile -File $mock $checkout $shared $task $Mode --model 'model with spaces' 2>&1
     $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -ne $Code) { throw "Unexpected exit $LASTEXITCODE for $Mode. $output" }
     $report = switch ($Mode) {
@@ -102,7 +102,7 @@ $checkout, $shared, $task, $mode, $option, $model, $promptText = $args
 if ($args.Count -ne 7 -or $PWD.Path -ne $checkout -or $option -ne '--model' -or $model -ne 'model with spaces') { exit 8 }
 if ($env:SWE_LOOP_TASK_DIR -ne $task -or $env:SWE_LOOP_SHARED_DIR -ne $shared -or !$env:SWE_LOOP_SESSION_STARTED) { exit 11 }
 foreach ($name in 'SWE_LOOP_BASH_EXE','SWE_LOOP_BUDGET',
-    'SWE_LOOP_ITER','SWE_LOOP_ITER_TIMEOUT_S','SWE_LOOP_PS_ENGINE','SWE_LOOP_RAW_ARGS') {
+    'SWE_LOOP_ITER','SWE_LOOP_PS_ENGINE','SWE_LOOP_RAW_ARGS') {
     if (Test-Path -LiteralPath "Env:$name") { exit 12 }
 }
 $expectedHead = "Task workspace: $task`nShared workspace: $shared"
@@ -144,13 +144,8 @@ if ($mode -in 'failure','stop_and_fail') { exit 7 }
     Test-Invocation stop_and_fail 4 7 11
     Remove-Item -LiteralPath $stop
 
-    $savedTimeout = $env:SWE_LOOP_ITER_TIMEOUT_S
-    try {
-        $env:SWE_LOOP_ITER_TIMEOUT_S = '2'
-        Test-Invocation timeout 4 124 12
-    } finally {
-        $env:SWE_LOOP_ITER_TIMEOUT_S = $savedTimeout
-    }
+    Test-Invocation timeout 4 124 12 $taskName @('--timeout', '2')
+    Test-Invocation invalid_timeout 4 2 12 $taskName @('--timeout', '0')
 
     $savedBudget = $env:SWE_LOOP_BUDGET
     $savedIter = $env:SWE_LOOP_ITER

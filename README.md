@@ -11,8 +11,7 @@ Requires Python 3.10+ (stdlib only) on execution machines.
 | Shell | Install | Update | Custom skills parent directory |
 | --- | --- | --- | --- |
 | Bash | `bash install.sh` | `bash install.sh --update` | `--skills-dir DIR` |
-| PowerShell 7 | `pwsh -NoProfile -File install.ps1` | `pwsh -NoProfile -File install.ps1 -Update` | `-SkillsDir DIR` |
-| Windows PowerShell 5.1 | `powershell.exe -NoProfile -File install.ps1` | `powershell.exe -NoProfile -File install.ps1 -Update` | `-SkillsDir DIR` |
+| Windows PowerShell (5.1) | `powershell.exe -NoProfile -File install.ps1` | `powershell.exe -NoProfile -File install.ps1 -Update` | `-SkillsDir DIR` |
 
 Installs to `$CODEX_HOME/skills/swe-loop` (default `~/.codex/skills/swe-loop`) or any `--skills-dir`/`-SkillsDir` (e.g. `~/.claude/skills`). Uses a SHA-256 manifest, protects local edits, and rolls back failed updates. To upgrade an existing checkout after updating the skill, overwrite `<checkout>/.swe-loop/{loop.md,verify.md,loop.py,hook.py,loop.sh,loop.ps1}` while keeping `env.md`, `project.md`, `knowledge/`, and `task-*` intact.
 
@@ -61,22 +60,24 @@ and wait for my authorization before running.
 ## Launch a batch
 
 ```text
-TASK N AGENT [--yolo] [MODEL [EFFORT]] [-- BACKEND_ARG ...]
+[--timeout SECONDS] TASK N AGENT [--yolo] [MODEL [EFFORT]] [-- BACKEND_ARG ...]
 ```
 
-`TASK` accepts a bare directory name inside `.swe-loop/` (e.g. `task-01-pipe-io`) or an explicit path; `N` caps executor invocations in this batch.
+- `--timeout SECONDS` *(optional, placed before `TASK`)*: hard per-invocation wall-clock timeout for executor and verifier; kills the child process tree and exits `124` (`reason=iter_timeout`).
+- `TASK`: bare directory name inside `.swe-loop/` (e.g. `task-01-pipe-io`) or an explicit path.
+- `N`: maximum executor invocations in this batch.
 
 ```bash
 # Bash (Linux, macOS, WSL, Git Bash)
-bash .swe-loop/loop.sh task-01-pipe-io 6 codex gpt-6.2-sol high
+bash .swe-loop/loop.sh --timeout 3600 task-01-pipe-io 6 codex gpt-6.2-sol high
 
 # Direct Python 3.10+
 python -B .swe-loop/loop.py task-01-pipe-io 6 claude --yolo sonnet high
 ```
 
 ```powershell
-# PowerShell 7 / Windows PowerShell 5.1
-pwsh -NoProfile -File .swe-loop/loop.ps1 task-01-pipe-io 6 copilot gpt-5.3-codex xhigh
+# Windows PowerShell (5.1)
+powershell.exe -NoProfile -File .swe-loop/loop.ps1 --timeout 3600 task-01-pipe-io 6 claude --yolo
 ```
 
 Recognized backends (`codex`, `claude`, `copilot`, plus hyphenated prefixes like `team-codex`):
@@ -89,13 +90,8 @@ Recognized backends (`codex`, `claude`, `copilot`, plus hyphenated prefixes like
 
 Use `-` in the model slot to set only effort; put `--yolo` immediately after `codex` (`--yolo`) or `claude` (`--dangerously-skip-permissions`; unsupported on `copilot`); pass extra flags after `--`, or use `AGENT --raw ARG ...`. Windows `.cmd`/`.bat` wrappers receive prompts via a temporary file on UTF-8 stdin; other invocations receive `DEVNULL` stdin so non-TTY pipes never hang.
 
-## Guardrails & environment variables
+## Automatic guardrails (zero user environment variables)
 
-| Variable | Effect |
-| --- | --- |
-| `SWE_LOOP_ITER_TIMEOUT_S` | Optional positive seconds. Hard per-invocation wall-clock timeout for executor and verifier; kills process tree and exits `124` (`reason=iter_timeout`). |
-
-Automatic file-driven guardrails (no extra knobs):
 - **Stop Verifier**: active whenever `.swe-loop/verify.md` (or `<task>/verify.md`) exists. Runs a fresh same-model verifier (with executor hooks bypassed) on executor-claimed completion `STOP.md` files to run project/task checks and audit diffs; `REJECT` archives `STOP.md` to `logs/rejected-stop-*.md` and continues within `N` (max 2 rejections); `ACCEPT`, `ESCALATE`, `Status: blocked`, human pauses, or verifier failures park fail-closed.
 - **Hooks & locking**: `.swe-loop/hook.py` is auto-wired for Claude Code executor runs (and initialized per project for Codex/Copilot); `loop.py` acquires `<task>/logs/.runner.lock`, flushes `ledger.jsonl` after every invocation, and cleans up child process trees on `SIGINT`/`SIGTERM` (`reason=interrupted`).
 
@@ -106,6 +102,5 @@ All tests use disposable directories and local mocks (no model calls or credenti
 | Runtime | Installer | Launcher / Hooks |
 | --- | --- | --- |
 | Bash | `bash tests/install.sh` | `bash tests/smoke.sh` |
-| PowerShell 7 | `pwsh -NoProfile -File tests/install.ps1` | `pwsh -NoProfile -File tests/smoke.ps1` |
-| Windows PowerShell 5.1 | `powershell.exe -NoProfile -File tests/install.ps1` | `powershell.exe -NoProfile -File tests/smoke.ps1` |
+| Windows PowerShell (5.1) | `powershell.exe -NoProfile -File tests/install.ps1` | `powershell.exe -NoProfile -File tests/smoke.ps1` |
 | Python 3.10+ | — | `python -B -m unittest discover -s tests -p 'test_hooks.py'` |

@@ -17,7 +17,7 @@ set -eu
 [[ $# == 3 && $1 == --model && $2 == 'model with spaces' ]]
 [[ -n "${SWE_LOOP_TASK_DIR:-}" && -n "${SWE_LOOP_SHARED_DIR:-}" && -n "${SWE_LOOP_SESSION_STARTED:-}" ]]
 for name in SWE_LOOP_BASH_EXE SWE_LOOP_BUDGET \
-    SWE_LOOP_ITER SWE_LOOP_ITER_TIMEOUT_S SWE_LOOP_PS_ENGINE SWE_LOOP_RAW_ARGS; do
+    SWE_LOOP_ITER SWE_LOOP_PS_ENGINE SWE_LOOP_RAW_ARGS; do
     [[ -z "${!name+x}" ]]
 done
 [[ "$3" == "Task workspace: "*$'\n'"Shared workspace: "*$'\n'* ]]
@@ -160,18 +160,20 @@ check_launcher() {
     rm "$TASK/STOP.md"
     echo "PASS $name: STOP and backend failure are both reported"
     code=0
-    MODE=timeout SWE_LOOP_ITER_TIMEOUT_S=2 \
-        "${launcher[@]}" "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report" || code=$?
+    MODE=timeout "${launcher[@]}" --timeout 2 "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report" || code=$?
     [[ "$code" -eq 124 ]]
     check_report 1 4 iter_timeout 124
-    echo "PASS $name: per-iteration timeout"
+    if "${launcher[@]}" --timeout 0 "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>/dev/null; then
+        echo 'FAIL: invalid --timeout accepted' >&2; exit 1
+    fi
+    echo "PASS $name: per-iteration --timeout"
 
     local limit call
     mkdir "$base/first-batch"
     for limit in 5 10; do
         rm -f "$TASK/calls" "$TASK/ledger.jsonl"
-        MODE=trace SWE_LOOP_ITER=99 SWE_LOOP_BUDGET="$limit" SWE_LOOP_ITER_TIMEOUT_S=60 \
-            "${launcher[@]}" "$TASK_NAME" "$limit" bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
+        MODE=trace SWE_LOOP_ITER=99 SWE_LOOP_BUDGET="$limit" \
+            "${launcher[@]}" --timeout=60 "$TASK_NAME" "$limit" bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report"
         check_report "$limit" "$limit" budget 0
         [[ $(wc -l < "$TASK/calls") -eq "$limit" ]]
         grep -Fq '"invocation": 1,' "$TASK/ledger.jsonl"

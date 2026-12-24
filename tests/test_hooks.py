@@ -358,7 +358,6 @@ class UnifiedHookTests(unittest.TestCase):
         # Interrupting main() during a child session kills the child and records reason=interrupted
         orig_file = loop.__file__
         orig_argv = list(sys.argv)
-        saved_timeout = os.environ.pop("SWE_LOOP_ITER_TIMEOUT_S", None)
         try:
             loop.__file__ = str(self.shared / "loop.py")
             sys.argv = [
@@ -374,8 +373,6 @@ class UnifiedHookTests(unittest.TestCase):
         finally:
             loop.__file__ = orig_file
             sys.argv = orig_argv
-            if saved_timeout is not None:
-                os.environ["SWE_LOOP_ITER_TIMEOUT_S"] = saved_timeout
 
         self.assertEqual(exit_code, 130)
         self.assertEqual(len(spawned), 1)

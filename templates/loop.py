@@ -19,8 +19,8 @@ from typing import Iterator, NamedTuple
 
 
 USAGE = (
-    "Usage: python -B loop.py TASK N AGENT [--yolo] [MODEL [EFFORT]] [-- ARG ...]\n"
-    "       python -B loop.py TASK N AGENT --raw ARG ...\n"
+    "Usage: python -B loop.py [--timeout SECONDS] TASK N AGENT [--yolo] [MODEL [EFFORT]] [-- ARG ...]\n"
+    "       python -B loop.py [--timeout SECONDS] TASK N AGENT --raw ARG ...\n"
     "       (or via loop.sh / loop.ps1)"
 )
 POS_INT_RE = re.compile(r"^[1-9][0-9]*$")
@@ -43,7 +43,6 @@ RUNNER_ONLY_ENV = {
     "SWE_LOOP_BASH_EXE",
     "SWE_LOOP_BUDGET",
     "SWE_LOOP_ITER",
-    "SWE_LOOP_ITER_TIMEOUT_S",
     "SWE_LOOP_PS_ENGINE",
 }
 
@@ -87,14 +86,28 @@ def detect_family(agent: str) -> str | None:
     return match.group(1) if match else None
 
 
-def parse_positive_int(env_name: str) -> int | None:
-    raw = os.environ.get(env_name, "")
-    if not raw:
-        return None
-    if not POS_INT_RE.match(raw):
-        eprint(f"[swe-loop] invalid {env_name}: {raw}")
-        raise SystemExit(2)
-    return int(raw)
+def parse_leading_options(argv: list[str]) -> tuple[int | None, list[str]]:
+    """Parse optional leading [--timeout SECONDS] before TASK."""
+    iter_timeout: int | None = None
+    idx = 0
+    while idx < len(argv):
+        arg = argv[idx]
+        if arg == "--timeout":
+            if idx + 1 >= len(argv) or not POS_INT_RE.match(argv[idx + 1]):
+                eprint(f"[swe-loop] invalid --timeout: {argv[idx + 1] if idx + 1 < len(argv) else ''}")
+                raise SystemExit(2)
+            iter_timeout = int(argv[idx + 1])
+            idx += 2
+        elif arg.startswith("--timeout="):
+            raw = arg[len("--timeout="):]
+            if not POS_INT_RE.match(raw):
+                eprint(f"[swe-loop] invalid --timeout: {raw}")
+                raise SystemExit(2)
+            iter_timeout = int(raw)
+            idx += 1
+        else:
+            break
+    return iter_timeout, argv[idx:]
 
 
 def resolve_task(task_arg: str, shared_dir: Path, checkout: Path) -> Path:
@@ -598,11 +611,11 @@ def main() -> int:
     else:
         argv = sys.argv[1:]
 
+    iter_timeout, argv = parse_leading_options(argv)
     if len(argv) < 3 or not POS_INT_RE.match(argv[1]):
         usage()
 
     task_arg, budget, agent = argv[0], int(argv[1]), argv[2]
-    iter_timeout = parse_positive_int("SWE_LOOP_ITER_TIMEOUT_S")
 
     shared_dir = Path(__file__).resolve().parent
     checkout = shared_dir.parent
