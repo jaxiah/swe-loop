@@ -108,6 +108,12 @@ python -B .swe-loop/loop.py task-01-pipe-io 6 claude --yolo sonnet high
 # PowerShell 7 / Windows PowerShell 5.1
 pwsh -NoProfile -File .swe-loop/loop.ps1 task-01-pipe-io 6 copilot gpt-5.3-codex xhigh
 powershell.exe -NoProfile -File .swe-loop/loop.ps1 task-01-pipe-io 6 copilot gpt-5.3-codex xhigh
+
+# Example: Codex Planner supervising a Claude Code (e.g. DeepSeek API) execution loop
+# (Use the expanded Codex session UUID when launching from a separate terminal)
+$env:SWE_LOOP_CODEX_THREAD = '<PLANNER_CODEX_THREAD_ID>'
+$env:SWE_LOOP_TOTAL_BUDGET = '12'
+pwsh -NoProfile -File .swe-loop/loop.ps1 task-01-pipe-io 6 claude --yolo
 ```
 
 Recognized backends (`codex`, `claude`, `copilot`, plus hyphenated prefixes like `team-codex`):
@@ -130,6 +136,9 @@ Omit model and effort for defaults, or pass `-` in the model position to specify
 | `SWE_LOOP_MAX_STALL` | User / Planner | Positive integer. Writes `STOP.md` (`reason=stalled`) after this many consecutive repeats of an identical failing `(exit, metric)` following its first occurrence. |
 | `SWE_LOOP_EARLY_EXIT_WARN_S` | User / Planner | Optional positive seconds, for example `300` for a long delivery task. After the check, emits `warning=short_session` on stderr when the agent exits below this threshold and acceptance failed or no check was configured. An existing `STOP.md` suppresses the warning. |
 | `SWE_LOOP_ITER_TIMEOUT_S` | User / Planner | Positive seconds. Hard per-invocation wall-clock timeout; kills child process tree, records `reason=iter_timeout`, and exits `124`. |
+| `SWE_LOOP_TOTAL_BUDGET` | User / Planner | Positive integer. Cumulative invocation cap across restarts (counted from `ledger.jsonl`). Stops with `reason=total_budget_exhausted` once reached without launching extra sessions. |
+| `SWE_LOOP_CODEX_THREAD` | User / Planner | Interactive Codex Planner session UUID or exact name (e.g. `$CODEX_THREAD_ID`). After all EP/check children exit, writes `<task>/scratch/last-event.json` and runs `codex queue --thread ...` (without `--resume`) to wake an idle Codex TUI regardless of which CLI runs the EP. Deduplicates unchanged `STOP.md` markers and suppresses manual `interrupted` exits. Optional `SWE_LOOP_CODEX_REMOTE` / `SWE_LOOP_CODEX_EXE` override `--remote` or binary path. |
+| `SWE_LOOP_NOTIFY_CMD` | User / Planner | Optional shell callback run on the same batch-exit events with `SWE_LOOP_EVENT_FILE` (`<task>/scratch/last-event.json`), `SWE_LOOP_EVENT_KIND`, `SWE_LOOP_EVENT_ID`, and `SWE_LOOP_EVENT_MESSAGE`. |
 | `SWE_LOOP_ITER_SOFT_LIMIT_S` | User / Planner | Positive seconds. Emits a one-time wrap-up reminder via `hook.py` at tool return boundaries. |
 | `SWE_LOOP_NOT_BEFORE` / `SWE_LOOP_DEADLINE` | User / Planner | Ordered positive Unix seconds guarding launch eligibility (`before_window` / `window_closed`). |
 | `SWE_LOOP_DISABLE_HOOKS` | User / Planner | Set `1` to disable automatic `--settings` wiring for Claude Code. |

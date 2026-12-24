@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,11 +27,15 @@ EPOCH_RE = re.compile(r"^[1-9][0-9]{0,9}$")
 EFFORT_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 FAMILY_RE = re.compile(r"(?:^|-)(codex|claude|copilot)$")
 DEFAULT_CHECK_TIMEOUT_S = 300
+DEFAULT_NOTIFY_TIMEOUT_S = 30
 RUNNER_ONLY_ENV = {
     "SWE_LOOP_BASH_EXE",
     "SWE_LOOP_BUDGET",
     "SWE_LOOP_CHECK_CMD",
     "SWE_LOOP_CHECK_TIMEOUT_S",
+    "SWE_LOOP_CODEX_EXE",
+    "SWE_LOOP_CODEX_REMOTE",
+    "SWE_LOOP_CODEX_THREAD",
     "SWE_LOOP_DEADLINE",
     "SWE_LOOP_DISABLE_HOOKS",
     "SWE_LOOP_EARLY_EXIT_WARN_S",
@@ -38,8 +43,10 @@ RUNNER_ONLY_ENV = {
     "SWE_LOOP_ITER_TIMEOUT_S",
     "SWE_LOOP_MAX_STALL",
     "SWE_LOOP_NOT_BEFORE",
+    "SWE_LOOP_NOTIFY_CMD",
     "SWE_LOOP_PS_ENGINE",
     "SWE_LOOP_STOP_ON_CHECK_PASS",
+    "SWE_LOOP_TOTAL_BUDGET",
 }
 
 
@@ -315,6 +322,420 @@ def read_last_check(ledger_path: Path) -> CheckResult | None:
     return last_check
 
 
+def count_ledger_invocations(ledger_path: Path) -> int:
+    count = 0
+    try:
+        with ledger_path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and isinstance(entry.get("invocation"), int):
+                    count += 1
+    except FileNotFoundError:
+        pass
+    return count
+
+
+def file_sha256(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def read_text_preview(path: Path, limit: int = 400) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + "..."
+
+
+def list_rel_files(directory: Path) -> list[str]:
+    if not directory.is_dir():
+        return []
+    result: list[str] = []
+    for path in directory.rglob("*"):
+        if path.is_file():
+            try:
+                result.append(path.relative_to(directory).as_posix())
+            except ValueError:
+                pass
+    return sorted(result)
+
+
+def latest_file_in(directory: Path) -> Path | None:
+    if not directory.is_dir():
+        return None
+    best: Path | None = None
+    best_key: tuple[int, str] | None = None
+    for path in directory.rglob("*"):
+        if not path.is_file():
+            continue
+        try:
+            key = (path.stat().st_mtime_ns, path.as_posix())
+        except OSError:
+            continue
+        if best_key is None or key > best_key:
+            best_key = key
+            best = path
+    return best
+
+
+def resolve_codex_executable(explicit: str = "") -> str | None:
+    if explicit:
+        candidate = Path(explicit)
+        if candidate.is_file():
+            return str(candidate.resolve())
+        found = shutil.which(explicit)
+        if found:
+            return str(Path(found).resolve())
+        return None
+    found = shutil.which("codex")
+    if not found:
+        return None
+    resolved = Path(found).resolve()
+    if os.name == "nt" and resolved.suffix.lower() in (".cmd", ".bat"):
+        ps1_sibling = resolved.with_suffix(".ps1")
+        if ps1_sibling.is_file():
+            return str(ps1_sibling)
+    return str(resolved)
+
+
+def run_tool_command(
+    executable: str,
+    args: list[str],
+    checkout: Path,
+    env: dict[str, str],
+    timeout_s: int = DEFAULT_NOTIFY_TIMEOUT_S,
+) -> tuple[int, str]:
+    path = Path(executable)
+    suffix = path.suffix.lower()
+    run_env = dict(env)
+    if suffix == ".ps1":
+        ps_engine = os.environ.get("SWE_LOOP_PS_ENGINE") or shutil.which("pwsh") or shutil.which("powershell.exe") or "powershell.exe"
+        # Forward argv via JSON env so multiline messages never get mangled by Windows shells.
+        run_env["SWE_LOOP_SHIM_INVOCATION"] = json.dumps([executable, *args])
+        shim = (
+            "$invocation = ConvertFrom-Json -InputObject $env:SWE_LOOP_SHIM_INVOCATION; "
+            "Remove-Item Env:SWE_LOOP_SHIM_INVOCATION; "
+            "$backend = $invocation[0]; "
+            "$forward = @($invocation | Select-Object -Skip 1); "
+            "& $backend @forward; "
+            "if (!$?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+        )
+        argv: list[str] = [ps_engine, "-NoProfile", "-Command", shim]
+    elif os.name == "nt" and (suffix == ".sh" or (suffix not in (".exe", ".com", ".cmd", ".bat") and is_shebang_script(path))):
+        bash_exe = os.environ.get("SWE_LOOP_BASH_EXE") or shutil.which("bash") or "bash"
+        argv = [bash_exe, path.as_posix(), *args]
+    else:
+        argv = [executable, *args]
+
+    proc = subprocess.Popen(
+        argv,
+        cwd=str(checkout),
+        env=run_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=(os.name != "nt"),
+    )
+    try:
+        stdout_bytes, _ = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        kill_process_tree(proc)
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        return 124, f"timeout({timeout_s}s)"
+    output = (stdout_bytes or b"").decode("utf-8", errors="replace").strip()
+    return proc.returncode, output[:400]
+
+
+def dispatch_codex_queue(
+    thread: str,
+    message: str,
+    checkout: Path,
+    codex_exe: str = "",
+    remote: str = "",
+) -> dict[str, object]:
+    executable = resolve_codex_executable(codex_exe)
+    if not executable:
+        return {"ok": False, "exit": 127, "detail": f"codex executable not found: {codex_exe or 'codex'}"}
+    args = ["queue", "--thread", thread, "--message", message]
+    if remote:
+        args.extend(["--remote", remote])
+    env = {k: v for k, v in os.environ.items() if k not in RUNNER_ONLY_ENV}
+    rc, detail = run_tool_command(executable, args, checkout, env, timeout_s=DEFAULT_NOTIFY_TIMEOUT_S)
+    return {"ok": rc == 0, "exit": rc, "detail": detail}
+
+
+def dispatch_notify_cmd(
+    notify_cmd: str,
+    checkout: Path,
+    extra_env: dict[str, str],
+) -> dict[str, object]:
+    env = {k: v for k, v in os.environ.items() if k not in RUNNER_ONLY_ENV}
+    env.update(extra_env)
+    ps_engine = os.environ.get("SWE_LOOP_PS_ENGINE")
+    bash_exe = os.environ.get("SWE_LOOP_BASH_EXE")
+    if ps_engine:
+        cmd: list[str] | str = [ps_engine, "-NoProfile", "-Command", notify_cmd]
+        use_shell = False
+    elif bash_exe:
+        cmd = [bash_exe, "-c", notify_cmd]
+        use_shell = False
+    else:
+        cmd = notify_cmd
+        use_shell = True
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(checkout),
+        env=env,
+        shell=use_shell,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=(os.name != "nt"),
+    )
+    try:
+        stdout_bytes, _ = proc.communicate(timeout=DEFAULT_NOTIFY_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        kill_process_tree(proc)
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        return {"ok": False, "exit": 124, "detail": f"timeout({DEFAULT_NOTIFY_TIMEOUT_S}s)"}
+    detail = (stdout_bytes or b"").decode("utf-8", errors="replace").strip()[:400]
+    return {"ok": proc.returncode == 0, "exit": proc.returncode, "detail": detail}
+
+
+def format_notification_message(payload: dict[str, object]) -> str:
+    kind = str(payload["kind"])
+    task_name = str(payload["task"])
+    checkout = str(payload["checkout"])
+    event_id = str(payload["event_id"])
+    used = payload["batch_used"]
+    batch_budget = payload["batch_budget"]
+    reason = str(payload["reason"])
+    total_spent = payload["total_spent"]
+    total_budget = payload.get("total_budget")
+    remaining = payload.get("remaining_budget")
+
+    budget_part = f"used={used}/{batch_budget} reason={reason}"
+    if total_budget is not None:
+        budget_part += f" (total_spent={total_spent}/{total_budget} remaining={remaining})"
+    else:
+        budget_part += f" (total_spent={total_spent})"
+
+    lines = [
+        f"[swe-loop event: {kind}] task={task_name} checkout={checkout}",
+        f"- Event ID: {event_id}",
+        f"- Batch: {budget_part}",
+    ]
+    last_entry = payload.get("last_entry")
+    if isinstance(last_entry, dict):
+        parts = [f"exit={last_entry.get('exit')}", f"elapsed_s={last_entry.get('elapsed_s')}"]
+        if isinstance(last_entry.get("tool_calls"), int):
+            parts.append(f"tool_calls={last_entry['tool_calls']}")
+        if "check_exit" in last_entry:
+            parts.append(f"check_exit={last_entry['check_exit']}")
+            if last_entry.get("check_summary"):
+                parts.append(f"check_summary={last_entry['check_summary']}")
+            elif last_entry.get("check_metric"):
+                parts.append(f"check_metric={last_entry['check_metric']}")
+        lines.append("- Last invocation: " + " ".join(parts))
+
+    files = payload.get("files") if isinstance(payload.get("files"), dict) else {}
+    open_q = payload.get("open_questions") or []
+    new_q = payload.get("new_questions") or []
+    lines.append("- Inspect:")
+    if files.get("stop_file"):
+        lines.append(f"  - STOP.md: {files['stop_file']}")
+    if files.get("ledger"):
+        lines.append(f"  - Ledger: {files['ledger']}")
+    if files.get("latest_progress"):
+        lines.append(f"  - Latest progress: {files['latest_progress']}")
+    if files.get("last_check_log"):
+        lines.append(f"  - Last check log: {files['last_check_log']}")
+    q_line = ", ".join(open_q) if open_q else "none"
+    if new_q:
+        q_line += f" (new_in_batch: {', '.join(new_q)})"
+    lines.append(f"  - Questions: {q_line}")
+
+    preview = str(payload.get("stop_preview") or "").strip()
+    if preview:
+        indented = " | ".join(line.strip() for line in preview.splitlines() if line.strip())
+        lines.append(f"- STOP.md preview: {indented[:400]}")
+
+    if total_budget is not None and remaining == 0:
+        resume_note = (
+            "Total authorized budget is exhausted (remaining=0); keep the task parked "
+            "and ask the human before any additional runs."
+        )
+    elif total_budget is not None:
+        resume_note = (
+            "Only if prior human authorization explicitly covers unattended continuation "
+            f"within the remaining budget ({remaining}), append targeted instructions/<next>.md, "
+            "confirm prior EP processes have exited, remove STOP.md, and resume with "
+            f"SWE_LOOP_TOTAL_BUDGET={total_budget}."
+        )
+    else:
+        resume_note = (
+            "Keep the task parked unless prior human authorization explicitly covers unattended "
+            "continuation within the remaining budget."
+        )
+    lines.append(
+        "- Action: Independently verify original instructions/ ACs, diffs/artifacts, and runnable check evidence "
+        "(do not rely solely on self-reported completion). Respect human pauses and unresolved authority decisions. "
+        + resume_note
+    )
+    return "\n".join(lines)
+
+
+def emit_batch_notification(
+    *,
+    task: Path,
+    shared_dir: Path,
+    checkout: Path,
+    reason: str,
+    batch_used: int,
+    batch_budget: int,
+    total_budget: int | None,
+    last_entry: dict[str, object] | None,
+    initial_questions: list[str],
+    codex_thread: str,
+    codex_exe: str,
+    codex_remote: str,
+    notify_cmd: str,
+) -> None:
+    if not codex_thread and not notify_cmd:
+        return
+    if reason in ("interrupted", "before_window"):
+        return
+
+    stop_file = task / "STOP.md"
+    ledger_path = task / "ledger.jsonl"
+    check_log_path = task / "scratch" / "last-check.log"
+    event_path = task / "scratch" / "last-event.json"
+
+    stop_present = stop_file.exists()
+    stop_sha = file_sha256(stop_file) if stop_present else ""
+    open_questions = list_rel_files(task / "questions")
+    initial_set = set(initial_questions)
+    new_questions = [q for q in open_questions if q not in initial_set]
+    total_spent = count_ledger_invocations(ledger_path)
+    remaining = max(0, total_budget - total_spent) if total_budget is not None else None
+    kind = "stop_review" if reason == "stop_file" else reason
+
+    fingerprint_src = json.dumps(
+        [task.name, kind, reason, total_spent, stop_sha, open_questions],
+        ensure_ascii=False,
+    ).encode("utf-8")
+    event_id = hashlib.sha256(fingerprint_src).hexdigest()[:12]
+
+    prev_event: dict[str, object] | None = None
+    if event_path.is_file():
+        try:
+            loaded = json.loads(event_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict):
+                prev_event = loaded
+        except (OSError, ValueError):
+            prev_event = None
+
+    if prev_event and prev_event.get("delivered") is True:
+        same_event = prev_event.get("event_id") == event_id
+        unchanged_stop = (
+            reason == "stop_file"
+            and batch_used == 0
+            and bool(stop_sha)
+            and prev_event.get("stop_sha256") == stop_sha
+        )
+        if same_event or unchanged_stop:
+            eprint(f"[swe-loop] notify skipped=duplicate event_id={event_id}")
+            return
+
+    latest_progress = latest_file_in(task / "progress")
+    files_info: dict[str, str] = {"ledger": str(ledger_path)}
+    if stop_present:
+        files_info["stop_file"] = str(stop_file)
+    if latest_progress is not None:
+        files_info["latest_progress"] = str(latest_progress)
+    if check_log_path.is_file():
+        files_info["last_check_log"] = str(check_log_path)
+
+    payload: dict[str, object] = {
+        "event_id": event_id,
+        "kind": kind,
+        "reason": reason,
+        "timestamp": int(time.time()),
+        "task": task.name,
+        "task_dir": str(task),
+        "shared_dir": str(shared_dir),
+        "checkout": str(checkout),
+        "batch_used": batch_used,
+        "batch_budget": batch_budget,
+        "total_spent": total_spent,
+        "total_budget": total_budget,
+        "remaining_budget": remaining,
+        "stop_file": stop_present,
+        "stop_sha256": stop_sha,
+        "stop_preview": read_text_preview(stop_file, limit=400) if stop_present else "",
+        "open_questions": open_questions,
+        "new_questions": new_questions,
+        "files": files_info,
+        "last_entry": last_entry,
+        "delivered": False,
+        "delivery": {},
+    }
+    message = format_notification_message(payload)
+    payload["message"] = message
+    write_text_atomic(event_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+    delivery: dict[str, dict[str, object]] = {}
+    if codex_thread:
+        delivery["codex"] = dispatch_codex_queue(
+            thread=codex_thread,
+            message=message,
+            checkout=checkout,
+            codex_exe=codex_exe,
+            remote=codex_remote,
+        )
+    if notify_cmd:
+        delivery["notify_cmd"] = dispatch_notify_cmd(
+            notify_cmd=notify_cmd,
+            checkout=checkout,
+            extra_env={
+                "SWE_LOOP_TASK_DIR": str(task),
+                "SWE_LOOP_SHARED_DIR": str(shared_dir),
+                "SWE_LOOP_EVENT_FILE": str(event_path),
+                "SWE_LOOP_EVENT_KIND": kind,
+                "SWE_LOOP_EVENT_ID": event_id,
+                "SWE_LOOP_EVENT_MESSAGE": message,
+            },
+        )
+
+    delivered = bool(delivery) and all(bool(item.get("ok")) for item in delivery.values())
+    payload["delivery"] = delivery
+    payload["delivered"] = delivered
+    write_text_atomic(event_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+    status = "ok" if delivered else "failed"
+    summary_parts = [f"{name}:{res.get('exit')}" for name, res in delivery.items()]
+    eprint(f"[swe-loop] notify kind={kind} event_id={event_id} status={status} targets={','.join(summary_parts)}")
+    if not delivered:
+        for name, res in delivery.items():
+            if not res.get("ok"):
+                eprint(f"[swe-loop] notify_error target={name} exit={res.get('exit')} detail={res.get('detail')}")
+
+
 def main() -> int:
     raw_env = os.environ.pop("SWE_LOOP_RAW_ARGS", None)
     if raw_env is not None:
@@ -344,7 +765,12 @@ def main() -> int:
     early_exit_warn_s = parse_positive_int("SWE_LOOP_EARLY_EXIT_WARN_S")
     check_timeout = parse_positive_int("SWE_LOOP_CHECK_TIMEOUT_S") or DEFAULT_CHECK_TIMEOUT_S
     max_stall = parse_positive_int("SWE_LOOP_MAX_STALL")
+    total_budget = parse_positive_int("SWE_LOOP_TOTAL_BUDGET")
     check_cmd = os.environ.get("SWE_LOOP_CHECK_CMD", "")
+    codex_thread = os.environ.get("SWE_LOOP_CODEX_THREAD", "").strip()
+    codex_exe = os.environ.get("SWE_LOOP_CODEX_EXE", "").strip()
+    codex_remote = os.environ.get("SWE_LOOP_CODEX_REMOTE", "").strip()
+    notify_cmd = os.environ.get("SWE_LOOP_NOTIFY_CMD", "").strip()
     stop_on_pass_raw = os.environ.get("SWE_LOOP_STOP_ON_CHECK_PASS", "")
     if stop_on_pass_raw not in ("", "0", "1"):
         eprint("[swe-loop] invalid SWE_LOOP_STOP_ON_CHECK_PASS: use 0 or 1")
@@ -427,7 +853,9 @@ def main() -> int:
     stop_file = task / "STOP.md"
     ledger_path = task / "ledger.jsonl"
     check_log_path = task / "scratch" / "last-check.log"
+    initial_questions = list_rel_files(task / "questions")
     last_check: CheckResult | None = None
+    last_entry: dict[str, object] | None = None
     previous_failure: tuple[int, str] | None = None
     stall_count = 0
     prev_sigterm = None
@@ -444,11 +872,43 @@ def main() -> int:
         except (OSError, ValueError):
             sigterm_installed = False
 
+    def finish(exit_code: int, reason: str, used: int, cap: int) -> int:
+        extra = ""
+        if total_budget is not None:
+            extra = f" total_spent={count_ledger_invocations(ledger_path)}/{total_budget}"
+        eprint(f"[swe-loop] batch used={used}/{cap} reason={reason}{extra}")
+        emit_batch_notification(
+            task=task,
+            shared_dir=shared_dir,
+            checkout=checkout,
+            reason=reason,
+            batch_used=used,
+            batch_budget=cap,
+            total_budget=total_budget,
+            last_entry=last_entry,
+            initial_questions=initial_questions,
+            codex_thread=codex_thread,
+            codex_exe=codex_exe,
+            codex_remote=codex_remote,
+            notify_cmd=notify_cmd,
+        )
+        return exit_code
+
     try:
-        for i in range(1, budget + 1):
+        if stop_file.exists():
+            return finish(0, "stop_file", 0, budget)
+
+        spent_before = count_ledger_invocations(ledger_path) if total_budget is not None else 0
+        run_budget = budget
+        if total_budget is not None:
+            remaining_before = max(0, total_budget - spent_before)
+            if remaining_before == 0:
+                return finish(0, "total_budget_exhausted", 0, budget)
+            run_budget = min(budget, remaining_before)
+
+        for i in range(1, run_budget + 1):
             if stop_file.exists():
-                eprint(f"[swe-loop] batch used={i - 1}/{budget} reason=stop_file")
-                return 0
+                return finish(0, "stop_file", i - 1, run_budget)
             if i == 1 and check_cmd:
                 recorded_check = read_last_check(ledger_path)
                 # A reopened task may have new instructions or checks since it passed.
@@ -469,14 +929,12 @@ def main() -> int:
 
             now = int(time.time())
             if not_before is not None and now < not_before:
-                eprint(f"[swe-loop] batch used={i - 1}/{budget} reason=before_window")
-                return 0
+                return finish(0, "before_window", i - 1, run_budget)
             if deadline is not None and now >= deadline:
-                eprint(f"[swe-loop] batch used={i - 1}/{budget} reason=window_closed")
-                return 0
+                return finish(0, "window_closed", i - 1, run_budget)
 
             executable = resolve_executable(agent)
-            eprint(f"[swe-loop] invocation {i}/{budget} started_epoch={now}")
+            eprint(f"[swe-loop] invocation {i}/{run_budget} started_epoch={now}")
 
             journal_dir = Path(tempfile.mkdtemp(prefix="swe-loop-journal-"))
             session_env = {key: value for key, value in os.environ.items() if key not in RUNNER_ONLY_ENV}
@@ -520,7 +978,7 @@ def main() -> int:
                     code = interrupted_code
 
                 elapsed = int(time.monotonic() - start_mono)
-                eprint(f"[swe-loop] result invocation={i}/{budget} exit={code} elapsed_s={elapsed}")
+                eprint(f"[swe-loop] result invocation={i}/{run_budget} exit={code} elapsed_s={elapsed}")
                 stop_present = stop_file.exists()
 
                 entry: dict[str, object] = {
@@ -547,23 +1005,23 @@ def main() -> int:
 
             if interrupted_code is not None:
                 entry["reason"] = "interrupted"
+                last_entry = entry
                 write_ledger(ledger_path, entry)
-                eprint(f"[swe-loop] batch used={i}/{budget} reason=interrupted")
-                return interrupted_code
+                return finish(interrupted_code, "interrupted", i, run_budget)
 
             if timed_out:
                 entry["reason"] = "iter_timeout"
+                last_entry = entry
                 write_ledger(ledger_path, entry)
-                eprint(f"[swe-loop] batch used={i}/{budget} reason=iter_timeout")
-                return 124
+                return finish(124, "iter_timeout", i, run_budget)
 
             if code != 0:
                 if stop_present:
                     eprint("[swe-loop] stop_file present_after_backend_error=true")
                 entry["reason"] = "backend_error"
+                last_entry = entry
                 write_ledger(ledger_path, entry)
-                eprint(f"[swe-loop] batch used={i}/{budget} reason=backend_error")
-                return code
+                return finish(code, "backend_error", i, run_budget)
 
             check_exit: int | None = None
             if check_cmd:
@@ -583,11 +1041,11 @@ def main() -> int:
                     entry["check_metric"] = "check_interrupted"
                     entry["stop_file"] = stop_present or stop_file.exists()
                     entry["reason"] = "interrupted"
+                    last_entry = entry
                     write_ledger(ledger_path, entry)
-                    eprint(f"[swe-loop] batch used={i}/{budget} reason=interrupted")
-                    return interrupted_code
+                    return finish(interrupted_code, "interrupted", i, run_budget)
                 check_exit, metric, summary = last_check
-                eprint(f"[swe-loop] check invocation={i}/{budget} exit={check_exit} metric={metric}")
+                eprint(f"[swe-loop] check invocation={i}/{run_budget} exit={check_exit} metric={metric}")
                 entry["check_exit"] = check_exit
                 entry["check_metric"] = metric
                 if summary:
@@ -597,12 +1055,13 @@ def main() -> int:
 
             if early_exit_warn_s and elapsed < early_exit_warn_s and not stop_present and check_exit != 0:
                 eprint(
-                    f"[swe-loop] warning=short_session invocation={i}/{budget} "
+                    f"[swe-loop] warning=short_session invocation={i}/{run_budget} "
                     f"exit={code} elapsed_s={elapsed} warn_below_s={early_exit_warn_s}"
                 )
 
             if check_exit is not None:
                 if stop_present:
+                    last_entry = entry
                     write_ledger(ledger_path, entry)
                 elif check_exit == 0:
                     previous_failure = None
@@ -617,16 +1076,17 @@ def main() -> int:
                         )
                         entry["stop_file"] = True
                         entry["reason"] = "check_passed"
+                        last_entry = entry
                         write_ledger(ledger_path, entry)
-                        eprint(f"[swe-loop] batch used={i}/{budget} reason=check_passed")
-                        return 0
+                        return finish(0, "check_passed", i, run_budget)
+                    last_entry = entry
                     write_ledger(ledger_path, entry)
                 else:
                     failure = (check_exit, metric)
                     if failure == previous_failure:
                         stall_count += 1
                         eprint(
-                            f"[swe-loop] warning=repeated_check_failure invocation={i}/{budget} "
+                            f"[swe-loop] warning=repeated_check_failure invocation={i}/{run_budget} "
                             f"exit={check_exit} metric={metric}"
                         )
                     else:
@@ -642,16 +1102,22 @@ def main() -> int:
                         )
                         entry["stop_file"] = True
                         entry["reason"] = "stalled"
+                        last_entry = entry
                         write_ledger(ledger_path, entry)
-                        eprint(f"[swe-loop] batch used={i}/{budget} reason=stalled")
-                        return 0
+                        return finish(0, "stalled", i, run_budget)
+                    last_entry = entry
                     write_ledger(ledger_path, entry)
             else:
+                last_entry = entry
                 write_ledger(ledger_path, entry)
 
-        final_reason = "stop_file" if stop_file.exists() else "budget"
-        eprint(f"[swe-loop] batch used={budget}/{budget} reason={final_reason}")
-        return 0
+        if stop_file.exists():
+            final_reason = "stop_file"
+        elif total_budget is not None and count_ledger_invocations(ledger_path) >= total_budget:
+            final_reason = "total_budget_exhausted"
+        else:
+            final_reason = "budget"
+        return finish(0, final_reason, run_budget, run_budget)
     finally:
         if sigterm_installed and prev_sigterm is not None:
             try:

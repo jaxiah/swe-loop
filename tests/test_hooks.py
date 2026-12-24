@@ -432,6 +432,218 @@ class UnifiedHookTests(unittest.TestCase):
         self.assertEqual(entry["exit"], 130)
         self.assertEqual(entry["reason"], "interrupted")
 
+    def _run_loop_subproc(
+        self,
+        args: list[str],
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        shutil.copyfile(TEMPLATES / "loop.py", self.shared / "loop.py")
+        shutil.copyfile(TEMPLATES / "hook.py", self.shared / "hook.py")
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("SWE_LOOP_")
+        }
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, "-B", str(self.shared / "loop.py"), *args],
+            cwd=str(self.checkout),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_total_budget_enforced_across_batches(self) -> None:
+        count_file = self.task / "scratch" / "runs.txt"
+        agent_script = self.checkout / "mock_agent.py"
+        agent_script.write_text(
+            "import pathlib, sys\n"
+            f"p = pathlib.Path({str(count_file)!r})\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "with p.open('a', encoding='utf-8') as f: f.write('run\\n')\n",
+            encoding="utf-8",
+        )
+        notify_log = self.task / "scratch" / "notify.jsonl"
+        notify_script = self.checkout / "notify_cb.py"
+        notify_script.write_text(
+            "import json, os, pathlib\n"
+            f"p = pathlib.Path({str(notify_log)!r})\n"
+            "d = json.loads(pathlib.Path(os.environ['SWE_LOOP_EVENT_FILE']).read_text(encoding='utf-8'))\n"
+            "with p.open('a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps({'kind': d['kind'], 'spent': d['total_spent'], 'rem': d['remaining_budget']}) + '\\n')\n",
+            encoding="utf-8",
+        )
+        notify_cmd = f'"{sys.executable}" "{notify_script}"'
+        env = {"SWE_LOOP_TOTAL_BUDGET": "3", "SWE_LOOP_NOTIFY_CMD": notify_cmd}
+
+        # Batch 1: N=2 -> runs 2, remaining=1
+        r1 = self._run_loop_subproc([self.task.name, "2", sys.executable, str(agent_script)], env)
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertEqual(len(count_file.read_text(encoding="utf-8").splitlines()), 2)
+
+        # Batch 2: N=5 -> capped at remaining 1, total=3, reason=total_budget_exhausted
+        r2 = self._run_loop_subproc([self.task.name, "5", sys.executable, str(agent_script)], env)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("reason=total_budget_exhausted", r2.stderr)
+        self.assertEqual(len(count_file.read_text(encoding="utf-8").splitlines()), 3)
+
+        # Batch 3: N=2 -> 0 invocations launched, duplicate exhausted event skipped
+        r3 = self._run_loop_subproc([self.task.name, "2", sys.executable, str(agent_script)], env)
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertIn("used=0/2 reason=total_budget_exhausted", r3.stderr)
+        self.assertIn("notify skipped=duplicate", r3.stderr)
+        self.assertEqual(len(count_file.read_text(encoding="utf-8").splitlines()), 3)
+
+        events = [json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(events, [
+            {"kind": "budget", "spent": 2, "rem": 1},
+            {"kind": "total_budget_exhausted", "spent": 3, "rem": 0},
+        ])
+
+    def test_codex_queue_notification_dedup_and_env_isolation(self) -> None:
+        leaked_file = self.task / "scratch" / "leaked.json"
+        agent_script = self.checkout / "ep_stop.py"
+        agent_script.write_text(
+            "import json, os, pathlib\n"
+            "task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
+            "leaked = sorted(k for k in os.environ if k in {'SWE_LOOP_CODEX_THREAD', 'SWE_LOOP_CODEX_EXE', 'SWE_LOOP_CODEX_REMOTE', 'SWE_LOOP_NOTIFY_CMD', 'SWE_LOOP_TOTAL_BUDGET'})\n"
+            f"p = pathlib.Path({str(leaked_file)!r})\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "p.write_text(json.dumps(leaked), encoding='utf-8')\n"
+            "(task / 'questions').mkdir(exist_ok=True)\n"
+            "(task / 'questions' / '001-api.md').write_text('Open question\\n', encoding='utf-8')\n"
+            "(task / 'STOP.md').write_text('Status: done\\nClaimed complete for review.\\n', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        codex_calls = self.task / "scratch" / "codex_calls.jsonl"
+        mock_codex_py = self.checkout / "mock_codex.py"
+        mock_codex_py.write_text(
+            "import json, pathlib, sys\n"
+            f"p = pathlib.Path({str(codex_calls)!r})\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "with p.open('a', encoding='utf-8') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "print('Queued mock message')\n",
+            encoding="utf-8",
+        )
+        if os.name == "nt":
+            mock_codex = self.checkout / "mock_codex.ps1"
+            mock_codex.write_text(
+                f'& "{sys.executable}" "{mock_codex_py}" @args\nexit $LASTEXITCODE\n',
+                encoding="utf-8",
+            )
+        else:
+            mock_codex = self.checkout / "mock_codex.sh"
+            mock_codex.write_text(
+                f'#!/usr/bin/env bash\nexec "{sys.executable}" "{mock_codex_py}" "$@"\n',
+                encoding="utf-8",
+            )
+            mock_codex.chmod(0o755)
+
+        env = {
+            "SWE_LOOP_CODEX_THREAD": "01a2a56b-test-thread",
+            "SWE_LOOP_CODEX_EXE": str(mock_codex),
+            "SWE_LOOP_CODEX_REMOTE": "ws://127.0.0.1:4321",
+            "SWE_LOOP_TOTAL_BUDGET": "5",
+        }
+        r1 = self._run_loop_subproc([self.task.name, "3", sys.executable, str(agent_script)], env)
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertIn("notify kind=stop_review", r1.stderr)
+        self.assertEqual(json.loads(leaked_file.read_text(encoding="utf-8")), [])
+
+        calls = [json.loads(line) for line in codex_calls.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]
+        self.assertEqual(argv[:3], ["queue", "--thread", "01a2a56b-test-thread"])
+        self.assertEqual(argv[3], "--message")
+        self.assertIn("[swe-loop event: stop_review]", argv[4])
+        self.assertIn("001-api.md", argv[4])
+        self.assertIn("Status: done", argv[4])
+        self.assertIn("remaining=4", argv[4])
+        self.assertEqual(argv[5:], ["--remote", "ws://127.0.0.1:4321"])
+        self.assertNotIn("--resume", argv)
+
+        event = json.loads((self.task / "scratch" / "last-event.json").read_text(encoding="utf-8"))
+        self.assertTrue(event["delivered"])
+        self.assertEqual(event["kind"], "stop_review")
+        self.assertEqual(event["new_questions"], ["001-api.md"])
+
+        # Re-running with unchanged STOP.md skips duplicate notification
+        r2 = self._run_loop_subproc([self.task.name, "3", sys.executable, str(agent_script)], env)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("notify skipped=duplicate", r2.stderr)
+        self.assertEqual(len(codex_calls.read_text(encoding="utf-8").splitlines()), 1)
+
+        # Updating STOP.md content creates a new fingerprint and notifies again
+        (self.task / "STOP.md").write_text("Status: blocked\nNeed human approval.\n", encoding="utf-8")
+        r3 = self._run_loop_subproc([self.task.name, "3", sys.executable, str(agent_script)], env)
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertEqual(len(codex_calls.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_notify_failure_preserves_exit_and_interrupt_suppresses_notify(self) -> None:
+        fail_agent = self.checkout / "fail_agent.py"
+        fail_agent.write_text("import sys; sys.exit(7)\n", encoding="utf-8")
+        env = {
+            "SWE_LOOP_CODEX_THREAD": "thread-fail",
+            "SWE_LOOP_CODEX_EXE": str(self.checkout / "missing-codex-bin"),
+        }
+        r1 = self._run_loop_subproc([self.task.name, "2", sys.executable, str(fail_agent)], env)
+        self.assertEqual(r1.returncode, 7)
+        self.assertIn("notify kind=backend_error", r1.stderr)
+        self.assertIn("status=failed", r1.stderr)
+        event = json.loads((self.task / "scratch" / "last-event.json").read_text(encoding="utf-8"))
+        self.assertFalse(event["delivered"])
+        self.assertEqual(event["kind"], "backend_error")
+
+        # Interrupt must never emit a notification
+        from unittest import mock
+
+        (self.task / "scratch" / "last-event.json").unlink()
+        notify_marker = self.task / "scratch" / "should_not_exist.txt"
+        real_popen = subprocess.Popen
+
+        class InterruptingPopen(real_popen):
+            def wait(self, *args, **kwargs):
+                if kwargs.get("timeout") is None:
+                    time.sleep(0.05)
+                    raise KeyboardInterrupt()
+                return super().wait(*args, **kwargs)
+
+        def popen_factory(*args, **kwargs):
+            cmd_arg = args[0] if args else kwargs.get("args")
+            if isinstance(cmd_arg, list) and cmd_arg and str(cmd_arg[0]).lower() == "taskkill.exe":
+                return real_popen(*args, **kwargs)
+            return InterruptingPopen(*args, **kwargs)
+
+        orig_file = loop.__file__
+        orig_argv = list(sys.argv)
+        saved_notify = os.environ.get("SWE_LOOP_NOTIFY_CMD")
+        try:
+            loop.__file__ = str(self.shared / "loop.py")
+            os.environ["SWE_LOOP_NOTIFY_CMD"] = f'"{sys.executable}" -c "import pathlib; pathlib.Path({str(notify_marker)!r}).write_text(\'boom\')"'
+            sys.argv = [
+                str(self.shared / "loop.py"),
+                self.task.name,
+                "2",
+                sys.executable,
+                "-c",
+                "import time; time.sleep(30)",
+            ]
+            with mock.patch.object(loop.subprocess, "Popen", popen_factory):
+                exit_code = loop.main()
+        finally:
+            loop.__file__ = orig_file
+            sys.argv = orig_argv
+            if saved_notify is None:
+                os.environ.pop("SWE_LOOP_NOTIFY_CMD", None)
+            else:
+                os.environ["SWE_LOOP_NOTIFY_CMD"] = saved_notify
+
+        self.assertEqual(exit_code, 130)
+        self.assertFalse(notify_marker.exists())
+        self.assertFalse((self.task / "scratch" / "last-event.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
