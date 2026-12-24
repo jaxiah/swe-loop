@@ -11,7 +11,7 @@ Requires Python 3.10+ (stdlib only) on execution machines.
 | Shell | Install | Update | Custom skills parent directory |
 | --- | --- | --- | --- |
 | Bash | `bash install.sh` | `bash install.sh --update` | `--skills-dir DIR` |
-| Windows PowerShell (5.1) | `powershell.exe -NoProfile -File install.ps1` | `powershell.exe -NoProfile -File install.ps1 -Update` | `-SkillsDir DIR` |
+| PowerShell | `powershell.exe -NoProfile -File install.ps1` | `powershell.exe -NoProfile -File install.ps1 -Update` | `-SkillsDir DIR` |
 
 Installs to `$CODEX_HOME/skills/swe-loop` (default `~/.codex/skills/swe-loop`) or any `--skills-dir`/`-SkillsDir` (e.g. `~/.claude/skills`). Uses a SHA-256 manifest, protects local edits, and rolls back failed updates. To upgrade an existing checkout after updating the skill, overwrite `<checkout>/.swe-loop/{loop.md,verify.md,loop.py,hook.py,loop.sh,loop.ps1}` while keeping `env.md`, `project.md`, `knowledge/`, and `task-*` intact.
 
@@ -76,7 +76,7 @@ python -B .swe-loop/loop.py task-01-pipe-io 6 claude --yolo sonnet high
 ```
 
 ```powershell
-# Windows PowerShell (5.1)
+# PowerShell
 powershell.exe -NoProfile -File .swe-loop/loop.ps1 --timeout 3600 task-01-pipe-io 6 claude --yolo
 ```
 
@@ -102,5 +102,5 @@ All tests use disposable directories and local mocks (no model calls or credenti
 | Runtime | Installer | Launcher / Hooks |
 | --- | --- | --- |
 | Bash | `bash tests/install.sh` | `bash tests/smoke.sh` |
-| Windows PowerShell (5.1) | `powershell.exe -NoProfile -File tests/install.ps1` | `powershell.exe -NoProfile -File tests/smoke.ps1` |
+| PowerShell | `powershell.exe -NoProfile -File tests/install.ps1` | `powershell.exe -NoProfile -File tests/smoke.ps1` |
 | Python 3.10+ | — | `python -B -m unittest discover -s tests -p 'test_hooks.py'` |

@@ -1,4 +1,4 @@
-# Install a self-contained snapshot of the Planner skill. PowerShell 5.1+.
+# Install a self-contained snapshot of the Planner skill via PowerShell.
 [CmdletBinding()]
 param(
     [string]$SkillsDir = $(if ($env:CODEX_HOME) { Join-Path $env:CODEX_HOME 'skills' } else { Join-Path $HOME '.codex/skills' }),
