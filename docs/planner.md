@@ -28,6 +28,7 @@ Initialize `<checkout>/.swe-loop/` once per checkout and exclude it via `.git/in
 - Maintain concise cross-task context (≤80 lines each):
   - `.swe-loop/env.md`: machine/test-env setup, toolchains, build/fast-test commands, end-to-end verification workflows (services, containers, simulators), and platform quirks.
   - `.swe-loop/project.md`: architecture map, public contracts, core invariants, and test prior art (split deep subsystem invariants into `.swe-loop/knowledge/<topic>.md` and link them from `project.md`).
+- **Code index (`codegraph`):** When `codegraph` is installed and supports the repo's language(s), Planner owns index hygiene for the checkout: run `codegraph init .` once during bootstrap (or `codegraph sync` if `.codegraph/` already exists), add `.codegraph/` to `.git/info/exclude`, and note the active index in `.swe-loop/env.md` so fresh executors and verifiers use symbol queries before raw `grep`/`sed` (the MCP server's built-in file watcher keeps it synced during runs).
 - Create each task under a fresh, non-colliding `task-<slug>/` with `instructions/`, `progress/`, and `notes/` (`logs/` and `ledger.jsonl` are created automatically by `loop.py`). Verify build/test commands and write permissions before launch.
 
 ## 4. Write high-signal task instructions
@@ -88,7 +89,7 @@ Present a concise review brief (~10 lines) and wait for human approval before ru
 
 - **Mid-run steering:** Writing a new numbered `instructions/0N-*.md` or `STOP.md` triggers `hook.py` reminders at the executor's next tool return. Apply major direction pivots at a stopped boundary.
 - **Independent review:** Inspect `ledger.jsonl`, `STOP.md`, `logs/verify-*.md` / `logs/rejected-stop-*.md`, `progress/`, `notes/`, and actual git diffs/artifacts. Never accept solely on self-reported completion or exit code; replay the normal user-facing entry point and check edge/interaction cases.
-- **Resuming:** Track spent launches against total human authorization (including interrupted runs). Remove `STOP.md` and start a new finite batch only after resolving the stop reason, confirming prior processes have exited, and obtaining human authorization. Keep merges, pushes, and destructive/external actions explicitly human-authorized.
+- **Resuming:** Track spent launches against total human authorization (including interrupted runs). Remove `STOP.md`, refresh `codegraph sync` if `.codegraph/` is used and files changed offline, and start a new finite batch only after resolving the stop reason, confirming prior processes have exited, and obtaining human authorization. Keep merges, pushes, and destructive/external actions explicitly human-authorized.
 - **Distill after closing:** Promote durable machine/verification quirks into `.swe-loop/env.md` and architectural facts into `.swe-loop/project.md` (or `.swe-loop/knowledge/`) so subsequent serial tasks benefit without context bloat.
 
 ## Keep the harness minimal
