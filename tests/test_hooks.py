@@ -864,6 +864,74 @@ class UnifiedHookTests(unittest.TestCase):
                 )
         self.assertEqual(seen_timeouts, [300, 300, 120])
 
+    def test_executor_timeout_continues_batch_and_injects_handoff_notice(self) -> None:
+        calls_file = self.task / "logs" / "timeout_trace.jsonl"
+        agent = self.checkout / "timeout_then_finish.py"
+        agent.write_text(
+            "import json, os, pathlib, re, sys, time\n"
+            "prompt = sys.argv[-1]\n"
+            f"p = pathlib.Path({str(calls_file)!r})\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "if prompt.startswith('Verification role: verifier'):\n"
+            "    m = re.search(r'^Report file: (.+)$', prompt, re.M)\n"
+            "    pathlib.Path(m.group(1).strip()).write_text('VERDICT: ACCEPT\\nVerified.\\n', encoding='utf-8')\n"
+            "    with p.open('a', encoding='utf-8') as f: f.write(json.dumps({'role': 'verifier'}) + '\\n')\n"
+            "else:\n"
+            "    task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
+            "    saw_notice = 'Previous session notice:' in prompt\n"
+            "    with p.open('a', encoding='utf-8') as f: f.write(json.dumps({'role': 'executor', 'saw_notice': saw_notice}) + '\\n')\n"
+            "    if not saw_notice:\n"
+            "        time.sleep(10)\n"
+            "    else:\n"
+            "        (task / 'STOP.md').write_text('Status: done\\nFinished after timeout handoff.\\n', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        res = self._run_loop_subproc(["--timeout", "1", self.task.name, "3", sys.executable, str(agent)])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("continuing to next session", res.stderr)
+        self.assertIn("reason=verified_done", res.stderr)
+        trace = [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(trace, [
+            {"role": "executor", "saw_notice": False},
+            {"role": "executor", "saw_notice": True},
+            {"role": "verifier"},
+        ])
+        ledger = [json.loads(line) for line in (self.task / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(ledger), 2)
+        self.assertEqual(ledger[0]["exit"], 124)
+        self.assertEqual(ledger[0]["reason"], "iter_timeout")
+        self.assertEqual(ledger[1]["reason"], "verified_done")
+
+    def test_periodic_progress_checkpoint_nudge_in_hook(self) -> None:
+        from unittest import mock
+
+        subprocess.run(["git", "init"], cwd=str(self.checkout), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        (self.checkout / "app.py").write_text("v = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "app.py"], cwd=str(self.checkout), check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "init"],
+            cwd=str(self.checkout), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
+        self._activate_env()
+        hook.handle("claude", {"hook_event_name": "UserPromptSubmit"})
+
+        with mock.patch.object(hook, "CHECKPOINT_TOOL_INTERVAL", 3), mock.patch.object(hook, "CHECKPOINT_TIME_INTERVAL_S", 999999):
+            # Calls 1-2 below threshold -> quiet
+            (self.checkout / "app.py").write_text("v = 2\n", encoding="utf-8")
+            self.assertEqual(hook.handle("claude", {"hook_event_name": "PostToolUse"}), (0, None, None))
+            self.assertEqual(hook.handle("claude", {"hook_event_name": "PostToolUse"}), (0, None, None))
+            # Call 3 hits threshold with dirty code and no progress/ -> emits Checkpoint reminder
+            code, out, _ = hook.handle("claude", {"hook_event_name": "PostToolUse"})
+            self.assertEqual(code, 0)
+            self.assertIn("Checkpoint reminder", out["hookSpecificOutput"]["additionalContext"])
+            # Call 4 does not spam
+            self.assertEqual(hook.handle("claude", {"hook_event_name": "PostToolUse"}), (0, None, None))
+            # Writing progress/ resets the baseline so next threshold with no new code edits stays quiet
+            (self.task / "progress" / "cp1.md").write_text("saved\n", encoding="utf-8")
+            self.assertEqual(hook.handle("claude", {"hook_event_name": "PostToolUse"}), (0, None, None))
+            for _ in range(3):
+                self.assertEqual(hook.handle("claude", {"hook_event_name": "PostToolUse"}), (0, None, None))
+
 
 if __name__ == "__main__":
     unittest.main()

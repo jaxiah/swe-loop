@@ -27,6 +27,6 @@ You are a fresh coding-agent session working on one task from the project checko
 
 ## 3. Persist and exit
 
-- Save a concise, uniquely named factual checkpoint in `progress/` before long verification runs and before exiting. Record reusable findings in `notes/` only when they will save future sessions work.
+- For multi-part or long sessions, write/update a concise, uniquely named factual checkpoint in `progress/` **after each completed work package or milestone** (not only at exit), before long verification runs, and promptly whenever a `Checkpoint reminder` notice fires. Record reusable findings in `notes/` only when they will save future sessions work.
 - Before declaring completion, re-list `instructions/` for new follow-ups and verify every AC on the current deliverable.
 - Persist state first, then write `STOP.md` starting with `Status: done` or `Status: blocked`, followed by concise evidence and next action. If `STOP.md` already exists, save a clean checkpoint and exit; never launch another iteration yourself.

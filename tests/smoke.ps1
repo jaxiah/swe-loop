@@ -26,7 +26,7 @@ function Test-Invocation([string]$Mode, [string]$Budget, [int]$Code, [int]$Total
         stop { "1/$Budget reason=stop_file" }
         failure { "1/$Budget reason=backend_error" }
         stop_and_fail { "1/$Budget reason=backend_error" }
-        timeout { "1/$Budget reason=iter_timeout" }
+        timeout { "$Budget/$Budget reason=iter_timeout" }
         trace { "$Budget/$Budget reason=budget" }
     }
     if ($report -and "[swe-loop] batch used=$report" -notin [string[]]$output) {
@@ -144,8 +144,8 @@ if ($mode -in 'failure','stop_and_fail') { exit 7 }
     Test-Invocation stop_and_fail 4 7 11
     Remove-Item -LiteralPath $stop
 
-    Test-Invocation timeout 4 124 12 $taskName @('--timeout', '2')
-    Test-Invocation invalid_timeout 4 2 12 $taskName @('--timeout', '0')
+    Test-Invocation timeout 2 124 13 $taskName @('--timeout', '2')
+    Test-Invocation invalid_timeout 4 2 13 $taskName @('--timeout', '0')
 
     $savedBudget = $env:SWE_LOOP_BUDGET
     $savedIter = $env:SWE_LOOP_ITER

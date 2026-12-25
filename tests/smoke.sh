@@ -160,9 +160,9 @@ check_launcher() {
     rm "$TASK/STOP.md"
     echo "PASS $name: STOP and backend failure are both reported"
     code=0
-    MODE=timeout "${launcher[@]}" --timeout 2 "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report" || code=$?
+    MODE=timeout "${launcher[@]}" --timeout 2 "$TASK_NAME" 2 bash "$base/mock.sh" --model 'model with spaces' 2>"$base/report" || code=$?
     [[ "$code" -eq 124 ]]
-    check_report 1 4 iter_timeout 124
+    check_report 2 2 iter_timeout 124
     if "${launcher[@]}" --timeout 0 "$TASK_NAME" 4 bash "$base/mock.sh" --model 'model with spaces' 2>/dev/null; then
         echo 'FAIL: invalid --timeout accepted' >&2; exit 1
     fi

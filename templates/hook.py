@@ -20,6 +20,8 @@ WRITE_TOOLS = {
     "write", "edit", "multiedit", "create", "write_file", "edit_file",
     "replace_file_content", "apply_patch", "patch", "notebookedit",
 }
+CHECKPOINT_TOOL_INTERVAL = 80
+CHECKPOINT_TIME_INTERVAL_S = 1200
 SHELL_TOOLS = {"bash", "powershell", "shell", "shell_command", "exec_command", "run_command", "terminal"}
 CLAUDE_TOOL_MATCHER = "Bash|PowerShell|Edit|Write|MultiEdit"
 CODEX_TOOL_MATCHER = ".*"
@@ -162,7 +164,83 @@ def write_once(path: Path, data: dict[str, object]) -> bool:
         return False
 
 
-def increment_stat(journal: Path, key: str) -> None:
+def load_checkpoint_state(journal: Path, baseline: dict[str, object]) -> dict[str, object]:
+    cp_path = journal / "checkpoint.json"
+    if cp_path.is_file():
+        try:
+            data = json.loads(cp_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+    return {
+        "progress": baseline.get("progress", {}),
+        "git_fp": str(baseline.get("git_fingerprint_at_start", "")),
+        "calls": 0,
+        "epoch": int(baseline.get("started_epoch") or time.time()),
+    }
+
+
+def save_checkpoint_state(journal: Path, data: dict[str, object]) -> None:
+    cp_path = journal / "checkpoint.json"
+    try:
+        journal.mkdir(parents=True, exist_ok=True)
+        tmp = journal / f"checkpoint.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(data, ensure_ascii=True) + "\n", encoding="utf-8")
+        try:
+            tmp.replace(cp_path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def check_periodic_checkpoint(
+    task: Path,
+    checkout: Path,
+    journal: Path,
+    baseline: dict[str, object],
+    tool_calls: int,
+) -> str | None:
+    """Emit a gentle progress/ reminder after sustained uncheckpointed code edits."""
+    if (task / "STOP.md").is_file():
+        return None
+    now = int(time.time())
+    state = load_checkpoint_state(journal, baseline)
+    progress_now = snapshot_progress(task)
+    if progress_now != state.get("progress"):
+        in_git, fp_now = git_worktree_fingerprint(checkout)
+        save_checkpoint_state(journal, {
+            "progress": progress_now,
+            "git_fp": fp_now if in_git else str(state.get("git_fp", "")),
+            "calls": tool_calls,
+            "epoch": now,
+        })
+        return None
+
+    last_calls = int(state.get("calls") or 0)
+    last_epoch = int(state.get("epoch") or now)
+    if (tool_calls - last_calls) < CHECKPOINT_TOOL_INTERVAL and (now - last_epoch) < CHECKPOINT_TIME_INTERVAL_S:
+        return None
+
+    in_git, fp_now = git_worktree_fingerprint(checkout)
+    prev_fp = str(state.get("git_fp", ""))
+    save_checkpoint_state(journal, {
+        "progress": progress_now,
+        "git_fp": prev_fp,
+        "calls": tool_calls,
+        "epoch": now,
+    })
+    if in_git and prev_fp and fp_now != prev_fp:
+        return (
+            "Checkpoint reminder: code changes are in progress without a recent progress/ update. "
+            "Write a brief factual checkpoint in progress/ now (completed work, verified status, next step) "
+            "so progress is preserved across timeouts or handoffs."
+        )
+    return None
+
+
+def increment_stat(journal: Path, key: str) -> int:
     stats_path = journal / "stats.json"
     data: dict[str, int] = {}
     if stats_path.is_file():
@@ -183,6 +261,7 @@ def increment_stat(journal: Path, key: str) -> None:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
+    return data[key]
 
 
 def normalize_event(payload: dict[str, object], backend: str) -> str:
@@ -407,7 +486,7 @@ def handle(
         return 0, None, None
 
     if kind == "post_tool":
-        increment_stat(journal, "tool_calls")
+        tool_calls = increment_stat(journal, "tool_calls")
         reminders: list[str] = []
 
         notices = sorted(journal.glob("notice-*.json"), reverse=True)
@@ -425,6 +504,10 @@ def handle(
                 if "STOP.md" in current_state:
                     msg += " STOP.md is present. Follow the task stop protocol now."
                 reminders.append(msg)
+
+        cp_reminder = check_periodic_checkpoint(task, checkout, journal, baseline, tool_calls)
+        if cp_reminder:
+            reminders.append(cp_reminder)
 
         if not reminders:
             return 0, None, None

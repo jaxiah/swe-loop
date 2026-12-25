@@ -63,7 +63,7 @@ and wait for my authorization before running.
 [--timeout SECONDS] TASK N AGENT [--yolo] [MODEL [EFFORT]] [-- BACKEND_ARG ...]
 ```
 
-- `--timeout SECONDS` *(optional, placed before `TASK`)*: hard per-invocation wall-clock timeout for executor and verifier; kills the child process tree and exits `124` (`reason=iter_timeout`).
+- `--timeout SECONDS` *(optional, placed before `TASK`)*: hard per-invocation wall-clock timeout. On executor timeout, `loop.py` kills the timed-out process tree, records `exit=124` (`reason=iter_timeout`) in `ledger.jsonl`, and **continues to the next fresh session** within budget `N` (with a handoff notice); if budget is exhausted or `STOP.md` is present, the batch exits `124`. Verifier timeouts always fail closed (`verify_escalated`).
 - `TASK`: bare directory name inside `.swe-loop/` (e.g. `task-01-pipe-io`) or an explicit path.
 - `N`: maximum executor invocations in this batch.
 

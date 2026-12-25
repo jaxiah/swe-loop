@@ -758,6 +758,7 @@ def main() -> int:
     lock_path = task / "logs" / ".runner.lock"
     status_path = task / "logs" / "status.json"
     last_verify_feedback: str | None = None
+    last_session_notice: str | None = None
     stop_rejects = 0
     blocked_rejects = 0
     final_batch_reason = "done"
@@ -799,6 +800,9 @@ def main() -> int:
                     return 1
 
                 header_lines = [f"Task workspace: {task}", f"Shared workspace: {shared_dir}"]
+                if last_session_notice is not None:
+                    header_lines.append(last_session_notice)
+                    last_session_notice = None
                 if last_verify_feedback is not None:
                     header_lines.append(last_verify_feedback)
                     last_verify_feedback = None
@@ -883,11 +887,22 @@ def main() -> int:
                     eprint(f"[swe-loop] batch used={i}/{budget} reason=interrupted")
                     return run_res.interrupted_code
                 if run_res.timed_out:
-                    final_batch_reason = "iter_timeout"
                     entry["reason"] = "iter_timeout"
                     write_ledger(ledger_path, entry)
-                    eprint(f"[swe-loop] batch used={i}/{budget} reason=iter_timeout")
-                    return 124
+                    if stop_present or i >= budget:
+                        final_batch_reason = "iter_timeout"
+                        eprint(f"[swe-loop] batch used={i}/{budget} reason=iter_timeout")
+                        return 124
+                    eprint(
+                        f"[swe-loop] timeout invocation={i}/{budget} elapsed_s={elapsed}; "
+                        "continuing to next session"
+                    )
+                    last_session_notice = (
+                        f"Previous session notice: invocation {i}/{budget} hit the per-session timeout "
+                        f"({iter_timeout}s) and was terminated; inspect git status/diff, progress/, and logs/ "
+                        "to continue from the current checkout state."
+                    )
+                    continue
                 if code != 0:
                     if stop_present:
                         eprint("[swe-loop] stop_file present_after_backend_error=true")
