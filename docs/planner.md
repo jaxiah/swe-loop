@@ -8,7 +8,7 @@ Control Plane and Execution Plane communicate asynchronously through task files�
 
 - Read real source code, build/test scripts, and existing test prior art first (plus `.swe-loop/{env.md,project.md}` if already present).
 - Check feasibility, internal consistency, and verifiability. Surface contradictions and tradeoffs candidly instead of weakening requirements.
-- Prune scope aggressively. Slice large goals into sequential milestones (`task-01-...`, `task-02-...`) that can finish cleanly within one finite batch.
+- Scale scope to the human's target and batch budget. Slice open-ended goals into finite sequential milestones (`task-01-...`, `task-02-...`), or keep a single milestone when the human explicitly wants one end-to-end task—never silently drop or blur requirements to make a task look smaller.
 - Group consequential questions (scope, tradeoffs, ACs, authority, budget). Do not ask about routine implementation details, and never treat human silence as authorization.
 
 ## 2. Align on seams, verification, and task mode
@@ -45,7 +45,7 @@ Follow this five-section blueprint for `01-goal.md` and any substantial new sub-
 - **Starting Point:** Current commit/revision, baseline result, and any known pre-existing failures to ignore.
 
 ## Acceptance Criteria & Verification
-Test external behavior, not implementation details. Every criterion must be binary (PASS/FAIL) and include at least one discriminating or edge/interaction check.
+Test external behavior, not implementation details. Every criterion must be binary (PASS/FAIL), cover **one** independent observable capability or failure mode, and include discriminating/edge/interaction checks. Do not bundle unrelated behaviors into a single coarse AC just to keep the table short—let the AC count scale naturally with milestone scope.
 
 | ID | Requirement | Check / Seam | Pass Condition |
 |---|---|---|---|
