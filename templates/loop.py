@@ -32,6 +32,8 @@ VERDICT_RE = re.compile(
     re.IGNORECASE,
 )
 MAX_STOP_REJECTS = 2
+MAX_BLOCKED_REJECTS = 1
+BLOCKED_VERIFY_TIMEOUT_S = 300
 HEARTBEAT_INTERVAL_S = 300.0
 HOOK_ENV_VARS = {
     "SWE_LOOP_TASK_DIR",
@@ -456,8 +458,10 @@ def should_verify_stop(
         match = STOP_STATUS_RE.match(line)
         if match:
             status = match.group(1).lower()
-            if status in ("blocked", "pause", "paused", "human", "human_pause", "abort", "aborted"):
+            if status in ("pause", "paused", "human", "human_pause", "abort", "aborted"):
                 return False, f"status_{status}"
+            if status == "blocked":
+                return True, "status_blocked"
             if status in ("done", "complete", "completed", "ready"):
                 return True, "status_done"
     if stop_guard_blocks > 0 and executor_stop_writes == 0:
@@ -539,14 +543,15 @@ def handle_claimed_stop(
     stop_guard_blocks: int,
     executor_stop_writes: int,
     stop_rejects: int,
+    blocked_rejects: int,
     entry: dict[str, object],
     status_path: Path,
-) -> tuple[StopAction, int]:
-    """Verify an executor-written STOP.md; return (action, updated_stop_rejects)."""
+) -> tuple[StopAction, int, int]:
+    """Verify an executor-written STOP.md; return (action, stop_rejects, blocked_rejects)."""
     verify_protocol = resolve_verify_protocol(task, shared_dir)
     if verify_protocol is None:
         write_ledger(ledger_path, entry)
-        return StopAction("continue"), stop_rejects
+        return StopAction("continue"), stop_rejects, blocked_rejects
 
     do_verify, stop_kind = should_verify_stop(stop_file, stop_guard_blocks, executor_stop_writes)
     if not do_verify:
@@ -554,7 +559,15 @@ def handle_claimed_stop(
         entry["reason"] = "stop_file"
         write_ledger(ledger_path, entry)
         eprint(f"[swe-loop] batch used={invocation}/{budget} reason=stop_file")
-        return StopAction("stop", 0), stop_rejects
+        return StopAction("stop", 0), stop_rejects, blocked_rejects
+
+    is_blocked = stop_kind == "status_blocked"
+    stop_claim = "blocked" if is_blocked else "done"
+    verify_timeout = (
+        min(iter_timeout, BLOCKED_VERIFY_TIMEOUT_S)
+        if (is_blocked and iter_timeout is not None)
+        else (BLOCKED_VERIFY_TIMEOUT_S if is_blocked else iter_timeout)
+    )
 
     report_path = task / "logs" / f"verify-{invocation}-{now}.md"
     try:
@@ -566,6 +579,7 @@ def handle_claimed_stop(
         f"Task workspace: {task}",
         f"Shared workspace: {shared_dir}",
         f"STOP file: {stop_file}",
+        f"Stop claim: {stop_claim}",
         f"Report file: {report_path}",
     ]
     verify_prompt = "\n".join(verify_header) + "\n\n" + verify_protocol.read_text(encoding="utf-8")
@@ -581,11 +595,12 @@ def handle_claimed_stop(
     )
 
     v_started = int(time.time())
-    eprint(f"[swe-loop] verify invocation={invocation}/{budget} started_epoch={v_started}")
+    eprint(f"[swe-loop] verify invocation={invocation}/{budget} claim={stop_claim} started_epoch={v_started}")
 
     def _update_verify_status(elapsed_s: int, emit_heartbeat: bool) -> None:
         write_status(status_path, {
             "state": "verifying",
+            "stop_claim": stop_claim,
             "invocation": invocation,
             "budget": budget,
             "executor_started_epoch": now,
@@ -597,7 +612,7 @@ def handle_claimed_stop(
             "updated_epoch": int(time.time()),
         })
         if emit_heartbeat:
-            eprint(f"[swe-loop] running role=verifier invocation={invocation}/{budget} elapsed_s={elapsed_s}")
+            eprint(f"[swe-loop] running role=verifier claim={stop_claim} invocation={invocation}/{budget} elapsed_s={elapsed_s}")
 
     _update_verify_status(0, False)
     git_before = git_tracked_fingerprint(checkout)
@@ -606,7 +621,7 @@ def handle_claimed_stop(
         checkout,
         dict(verifier_env, **v_extra_env),
         v_stdin_bytes,
-        iter_timeout,
+        verify_timeout,
         heartbeat_cb=lambda elapsed_s: _update_verify_status(elapsed_s, True),
     )
     if v_res.interrupted_code is not None:
@@ -615,10 +630,11 @@ def handle_claimed_stop(
         entry["reason"] = "interrupted"
         write_ledger(ledger_path, entry)
         eprint(f"[swe-loop] batch used={invocation}/{budget} reason=interrupted")
-        return StopAction("interrupted", v_res.interrupted_code), stop_rejects
+        return StopAction("interrupted", v_res.interrupted_code), stop_rejects, blocked_rejects
 
     git_after = git_tracked_fingerprint(checkout)
     dirty_worktree = git_before is not None and git_after is not None and git_before != git_after
+    clean_verdict = False
     if v_res.timed_out:
         verdict, v_detail = "escalate", "verify_timeout"
     elif v_res.exit_code != 0:
@@ -629,23 +645,51 @@ def handle_claimed_stop(
         eprint(f"[swe-loop] warning=verifier_modified_worktree invocation={invocation}/{budget}")
     else:
         parsed, v_detail = parse_verify_verdict(report_path)
+        clean_verdict = parsed is not None
         verdict = parsed or "escalate"
 
+    entry["verify_claim"] = stop_claim
     entry["verify_verdict"] = verdict
     entry["verify_exit"] = v_res.exit_code
     entry["verify_elapsed_s"] = v_res.elapsed_s
     if report_path.is_file():
         entry["verify_report"] = str(report_path)
     eprint(
-        f"[swe-loop] verify invocation={invocation}/{budget} exit={v_res.exit_code} "
+        f"[swe-loop] verify invocation={invocation}/{budget} claim={stop_claim} exit={v_res.exit_code} "
         f"elapsed_s={v_res.elapsed_s} verdict={verdict}"
     )
+
+    if is_blocked:
+        if verdict == "reject":
+            blocked_rejects += 1
+            if blocked_rejects > MAX_BLOCKED_REJECTS:
+                entry["reason"] = "verify_blocked_reject_limit"
+                write_ledger(ledger_path, entry)
+                eprint(f"[swe-loop] batch used={invocation}/{budget} reason=verify_blocked_reject_limit")
+                return StopAction("stop", 0), stop_rejects, blocked_rejects
+            archive_rejected_stop(stop_file, task, invocation, now)
+            entry["stop_file"] = False
+            write_ledger(ledger_path, entry)
+            summary_hint = f" ({v_detail})" if v_detail else ""
+            feedback = (
+                f"Verification feedback: previous blocked STOP.md was rejected by verifier{summary_hint}; "
+                f"read {report_path} and apply the suggested workaround to continue."
+            )
+            return StopAction("continue", 0, feedback), stop_rejects, blocked_rejects
+
+        # Defense in depth: on a blocked stop, both ESCALATE and an accidental ACCEPT confirm
+        # the blocker (never verified_done); errors/timeouts/dirty tree fail closed as verify_escalated.
+        reason = "verified_blocked" if clean_verdict else "verify_escalated"
+        entry["reason"] = reason
+        write_ledger(ledger_path, entry)
+        eprint(f"[swe-loop] batch used={invocation}/{budget} reason={reason}")
+        return StopAction("stop", 0), stop_rejects, blocked_rejects
 
     if verdict == "accept":
         entry["reason"] = "verified_done"
         write_ledger(ledger_path, entry)
         eprint(f"[swe-loop] batch used={invocation}/{budget} reason=verified_done")
-        return StopAction("stop", 0), stop_rejects
+        return StopAction("stop", 0), stop_rejects, blocked_rejects
 
     if verdict == "reject":
         stop_rejects += 1
@@ -653,7 +697,7 @@ def handle_claimed_stop(
             entry["reason"] = "verify_reject_limit"
             write_ledger(ledger_path, entry)
             eprint(f"[swe-loop] batch used={invocation}/{budget} reason=verify_reject_limit")
-            return StopAction("stop", 0), stop_rejects
+            return StopAction("stop", 0), stop_rejects, blocked_rejects
         archive_rejected_stop(stop_file, task, invocation, now)
         entry["stop_file"] = False
         write_ledger(ledger_path, entry)
@@ -662,12 +706,12 @@ def handle_claimed_stop(
             f"Verification feedback: previous STOP.md was rejected by verifier{summary_hint}; "
             f"read {report_path} and fix all reported gaps before stopping again."
         )
-        return StopAction("continue", 0, feedback), stop_rejects
+        return StopAction("continue", 0, feedback), stop_rejects, blocked_rejects
 
     entry["reason"] = "verify_escalated"
     write_ledger(ledger_path, entry)
     eprint(f"[swe-loop] batch used={invocation}/{budget} reason=verify_escalated")
-    return StopAction("stop", 0), stop_rejects
+    return StopAction("stop", 0), stop_rejects, blocked_rejects
 
 
 def main() -> int:
@@ -715,6 +759,7 @@ def main() -> int:
     status_path = task / "logs" / "status.json"
     last_verify_feedback: str | None = None
     stop_rejects = 0
+    blocked_rejects = 0
     final_batch_reason = "done"
     final_invocation = 0
     prev_sigterm = None
@@ -853,14 +898,16 @@ def main() -> int:
                     return code
 
                 if stop_present:
-                    action, stop_rejects = handle_claimed_stop(
+                    action, stop_rejects, blocked_rejects = handle_claimed_stop(
                         invocation=i, budget=budget, now=now, task=task, shared_dir=shared_dir,
                         checkout=checkout, stop_file=stop_file, ledger_path=ledger_path,
                         executable=executable, family=family, shorthand=shorthand,
                         verifier_backend_args=verifier_backend_args, iter_timeout=iter_timeout,
                         stop_guard_blocks=stop_guard_blocks,
                         executor_stop_writes=executor_stop_writes,
-                        stop_rejects=stop_rejects, entry=entry,
+                        stop_rejects=stop_rejects,
+                        blocked_rejects=blocked_rejects,
+                        entry=entry,
                         status_path=status_path,
                     )
                     if action.feedback is not None:

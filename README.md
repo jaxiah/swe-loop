@@ -92,7 +92,7 @@ Use `-` (or `default` in PowerShell, where `-File` rejects a standalone `-`) in 
 
 ## Automatic guardrails (zero user environment variables)
 
-- **Stop Verifier**: active whenever `.swe-loop/verify.md` (or `<task>/verify.md`) exists. Runs a fresh same-model verifier (with executor hooks bypassed) on executor-claimed completion `STOP.md` files to run project/task checks and audit diffs; `REJECT` archives `STOP.md` to `logs/rejected-stop-*.md` and continues within `N` (max 2 rejections); `ACCEPT`, `ESCALATE`, `Status: blocked`, human pauses, or verifier failures park fail-closed.
+- **Stop Verifier**: active whenever `.swe-loop/verify.md` (or `<task>/verify.md`) exists. Runs a fresh same-model verifier (with executor hooks bypassed) on executor-written `STOP.md` files: full verification on `Status: done` (up to 2 `REJECT`s) and a fast 5-minute triage on `Status: blocked` (at most 1 `REJECT` with a concrete workaround before fail-closed parking). Pre-existing `STOP.md`, human pauses (`Status: pause`/`human`/`abort`), or external pauses skip verification; verifier errors, timeouts, or dirty worktrees always fail closed with `STOP.md` intact.
 - **Hooks, locking & liveness**: `.swe-loop/hook.py` is auto-wired for Claude Code executor runs (and initialized per project for Codex/Copilot); `loop.py` acquires `<task>/logs/.runner.lock`, tracks live phase/tool counts in `logs/status.json` (plus periodic 5-minute heartbeats on silent runs), flushes `ledger.jsonl` after every invocation, and cleans up child process trees on `SIGINT`/`SIGTERM` (`reason=interrupted`).
 
 ## Tests

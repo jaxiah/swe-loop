@@ -531,23 +531,23 @@ class UnifiedHookTests(unittest.TestCase):
         self.assertEqual(roles, ["executor", "verifier", "executor", "verifier", "executor", "verifier"])
         self.assertEqual(len(list((self.task / "logs").glob("rejected-stop-*.md"))), 2)
 
-    def test_stop_verifier_respects_blocked_dirty_worktree_and_disable_flag(self) -> None:
-        # 1. Status: blocked skips verifier completely
+    def test_stop_verifier_respects_pause_dirty_worktree_and_disable_flag(self) -> None:
+        # 1. Status: pause skips verifier completely
         verifier_ran = self.task / "logs" / "verifier_ran.txt"
-        blocked_agent = self.checkout / "blocked_agent.py"
-        blocked_agent.write_text(
+        paused_agent = self.checkout / "paused_agent.py"
+        paused_agent.write_text(
             "import os, pathlib, sys\n"
             "prompt = sys.argv[-1]\n"
             "if prompt.startswith('Verification role: verifier'):\n"
             f"    pathlib.Path({str(verifier_ran)!r}).write_text('yes', encoding='utf-8')\n"
             "else:\n"
             "    task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
-            "    (task / 'STOP.md').write_text('Status: blocked\\nNeed API credentials.\\n', encoding='utf-8')\n",
+            "    (task / 'STOP.md').write_text('Status: pause\\nHuman requested pause.\\n', encoding='utf-8')\n",
             encoding="utf-8",
         )
-        r_blk = self._run_loop_subproc([self.task.name, "3", sys.executable, str(blocked_agent)])
-        self.assertEqual(r_blk.returncode, 0, r_blk.stderr)
-        self.assertIn("verify skipped", r_blk.stderr)
+        r_pause = self._run_loop_subproc([self.task.name, "3", sys.executable, str(paused_agent)])
+        self.assertEqual(r_pause.returncode, 0, r_pause.stderr)
+        self.assertIn("verify skipped", r_pause.stderr)
         self.assertFalse(verifier_ran.exists())
         self.assertTrue((self.task / "STOP.md").is_file())
 
@@ -729,9 +729,11 @@ class UnifiedHookTests(unittest.TestCase):
         stop_file.write_text("Human pause: let's rethink scope.\n", encoding="utf-8")
         self.assertEqual(loop.should_verify_stop(stop_file, stop_guard_blocks=1, executor_stop_writes=0), (False, "external_stop"))
 
-        # 4. Explicit Status: blocked written by executor still skips verifier
-        stop_file.write_text("Status: blocked\nNeed credentials.\n", encoding="utf-8")
-        self.assertEqual(loop.should_verify_stop(stop_file, stop_guard_blocks=0, executor_stop_writes=1), (False, "status_blocked"))
+        # 4. Explicit Status: blocked routes to blocked triage; Status: pause skips verifier
+        stop_file.write_text("Status: blocked\nPort 8080 in use.\n", encoding="utf-8")
+        self.assertEqual(loop.should_verify_stop(stop_file, stop_guard_blocks=0, executor_stop_writes=1), (True, "status_blocked"))
+        stop_file.write_text("Status: pause\nWait for human.\n", encoding="utf-8")
+        self.assertEqual(loop.should_verify_stop(stop_file, stop_guard_blocks=0, executor_stop_writes=1), (False, "status_pause"))
 
         # 5. End-to-end hook journal tracking: Write to STOP.md records executor_stop_writes,
         #    and trailing Bash is still blocked (stop_guard_blocks=1) without bypassing verification
@@ -759,6 +761,108 @@ class UnifiedHookTests(unittest.TestCase):
             loop.should_verify_stop(stop_file, stats["stop_guard_blocks"], stats["executor_stop_writes"]),
             (True, "claimed_done"),
         )
+
+    def test_blocked_stop_triage_reject_limit_and_fail_closed(self) -> None:
+        # 1. Blocked stop rejected once -> unblocked with workaround -> succeeds on done
+        calls_file = self.task / "logs" / "blocked_trace.jsonl"
+        unblock_agent = self.checkout / "unblock_agent.py"
+        unblock_agent.write_text(
+            "import json, os, pathlib, re, sys\n"
+            "prompt = sys.argv[-1]\n"
+            f"p = pathlib.Path({str(calls_file)!r})\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "if prompt.startswith('Verification role: verifier'):\n"
+            "    m_claim = re.search(r'^Stop claim: (.+)$', prompt, re.M)\n"
+            "    m_rep = re.search(r'^Report file: (.+)$', prompt, re.M)\n"
+            "    claim = m_claim.group(1).strip()\n"
+            "    verdict = 'REJECT' if claim == 'blocked' else 'ACCEPT'\n"
+            "    body = 'Use another free port.' if claim == 'blocked' else 'All ACs pass.'\n"
+            "    pathlib.Path(m_rep.group(1).strip()).write_text(f'VERDICT: {verdict}\\n{body}\\n', encoding='utf-8')\n"
+            "    with p.open('a', encoding='utf-8') as f: f.write(json.dumps({'role': 'verifier', 'claim': claim, 'verdict': verdict}) + '\\n')\n"
+            "else:\n"
+            "    task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
+            "    saw_fb = 'previous blocked STOP.md was rejected' in prompt\n"
+            "    status = 'done' if saw_fb else 'blocked'\n"
+            "    (task / 'STOP.md').write_text(f'Status: {status}\\nDetails.\\n', encoding='utf-8')\n"
+            "    with p.open('a', encoding='utf-8') as f: f.write(json.dumps({'role': 'executor', 'status': status, 'saw_fb': saw_fb}) + '\\n')\n",
+            encoding="utf-8",
+        )
+        r1 = self._run_loop_subproc([self.task.name, "4", sys.executable, str(unblock_agent)])
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertIn("reason=verified_done", r1.stderr)
+        trace = [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(trace, [
+            {"role": "executor", "status": "blocked", "saw_fb": False},
+            {"role": "verifier", "claim": "blocked", "verdict": "REJECT"},
+            {"role": "executor", "status": "done", "saw_fb": True},
+            {"role": "verifier", "claim": "done", "verdict": "ACCEPT"},
+        ])
+
+        # 2. Blocked stop rejected twice -> hits MAX_BLOCKED_REJECTS=1 and parks fail-closed
+        (self.task / "STOP.md").unlink()
+        for f in (self.task / "logs").glob("rejected-stop-*.md"):
+            f.unlink()
+        always_reject_blocked = self.checkout / "always_reject_blocked.py"
+        always_reject_blocked.write_text(
+            "import os, pathlib, re, sys\n"
+            "prompt = sys.argv[-1]\n"
+            "if prompt.startswith('Verification role: verifier'):\n"
+            "    m_rep = re.search(r'^Report file: (.+)$', prompt, re.M)\n"
+            "    pathlib.Path(m_rep.group(1).strip()).write_text('VERDICT: REJECT\\nTry workaround.\\n', encoding='utf-8')\n"
+            "else:\n"
+            "    task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
+            "    (task / 'STOP.md').write_text('Status: blocked\\nStill stuck.\\n', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        r2 = self._run_loop_subproc([self.task.name, "5", sys.executable, str(always_reject_blocked)])
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("reason=verify_blocked_reject_limit", r2.stderr)
+        self.assertTrue((self.task / "STOP.md").is_file())
+        self.assertEqual(len(list((self.task / "logs").glob("rejected-stop-*.md"))), 1)
+
+        # 3. Genuine blocked: both ESCALATE and accidental ACCEPT park as verified_blocked (never verified_done)
+        for v_word in ("ESCALATE", "ACCEPT"):
+            (self.task / "STOP.md").unlink()
+            confirm_agent = self.checkout / f"confirm_blocked_{v_word.lower()}.py"
+            confirm_agent.write_text(
+                "import os, pathlib, re, sys\n"
+                "prompt = sys.argv[-1]\n"
+                "if prompt.startswith('Verification role: verifier'):\n"
+                "    m_rep = re.search(r'^Report file: (.+)$', prompt, re.M)\n"
+                f"    pathlib.Path(m_rep.group(1).strip()).write_text('VERDICT: {v_word}\\nNeeds --yolo.\\n', encoding='utf-8')\n"
+                "else:\n"
+                "    task = pathlib.Path(os.environ['SWE_LOOP_TASK_DIR'])\n"
+                "    (task / 'STOP.md').write_text('Status: blocked\\nNo write permission.\\n', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            r3 = self._run_loop_subproc([self.task.name, "3", sys.executable, str(confirm_agent)])
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertIn("reason=verified_blocked", r3.stderr)
+            self.assertNotIn("verified_done", r3.stderr)
+            self.assertTrue((self.task / "STOP.md").is_file())
+
+        # 4. Blocked triage enforces 300s timeout cap (min(iter_timeout, 300))
+        from unittest import mock
+        (self.task / "STOP.md").write_text("Status: blocked\nPort conflict.\n", encoding="utf-8")
+        (self.shared / "verify.md").write_text("# verify\n", encoding="utf-8")
+        seen_timeouts: list[int | None] = []
+
+        def fake_run(cmd, checkout, env, stdin_bytes, timeout_s, **kwargs):
+            seen_timeouts.append(timeout_s)
+            return loop.RunResult(0, 1, False, None)
+
+        with mock.patch.object(loop, "run_agent_subprocess", side_effect=fake_run):
+            for outer_t in (None, 7200, 120):
+                loop.handle_claimed_stop(
+                    invocation=1, budget=3, now=1, task=self.task, shared_dir=self.shared,
+                    checkout=self.checkout, stop_file=self.task / "STOP.md",
+                    ledger_path=self.task / "ledger.jsonl", executable=sys.executable,
+                    family=None, shorthand=False, verifier_backend_args=[],
+                    iter_timeout=outer_t, stop_guard_blocks=0, executor_stop_writes=1,
+                    stop_rejects=0, blocked_rejects=0, entry={"exit": 0, "elapsed_s": 1},
+                    status_path=self.task / "logs" / "status.json",
+                )
+        self.assertEqual(seen_timeouts, [300, 300, 120])
 
 
 if __name__ == "__main__":
