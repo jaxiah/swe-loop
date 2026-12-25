@@ -395,6 +395,15 @@ def handle(
                 }, None
             # Codex CLI blocks PreToolUse with exit code 2 + stderr message
             return 2, None, reason
+        if tool_name.lower() in WRITE_TOOLS:
+            stop_resolved = (task / "STOP.md").resolve()
+            for target in extract_target_paths(tool_args, checkout):
+                try:
+                    if target.resolve() == stop_resolved:
+                        increment_stat(journal, "executor_stop_writes")
+                        break
+                except OSError:
+                    pass
         return 0, None, None
 
     if kind == "post_tool":

@@ -713,6 +713,53 @@ class UnifiedHookTests(unittest.TestCase):
         self.assertFalse(res.timed_out)
         self.assertGreaterEqual(len(beats), 1)
 
+    def test_should_verify_stop_not_bypassed_by_trailing_shell_call(self) -> None:
+        stop_file = self.task / "STOP.md"
+
+        # 1. Explicit Status: done ALWAYS verifies even if a trailing shell command tripped stop_guard_blocks
+        stop_file.write_text("Status: done\nAll ACs pass.\n", encoding="utf-8")
+        self.assertEqual(loop.should_verify_stop(stop_file, stop_guard_blocks=1, executor_stop_writes=0), (True, "status_done"))
+        self.assertEqual(loop.should_verify_stop(stop_file, stop_guard_blocks=2, executor_stop_writes=1), (True, "status_done"))
+
+        # 2. Free-form STOP written by executor via Write tool + trailing shell call still verifies
+        stop_file.write_text("Finished implementing feature.\n", encoding="utf-8")
+        self.assertEqual(loop.should_verify_stop(stop_file, stop_guard_blocks=1, executor_stop_writes=1), (True, "claimed_done"))
+
+        # 3. Free-form external human pause (not written by executor) with stop_guard_blocks skips verifier
+        stop_file.write_text("Human pause: let's rethink scope.\n", encoding="utf-8")
+        self.assertEqual(loop.should_verify_stop(stop_file, stop_guard_blocks=1, executor_stop_writes=0), (False, "external_stop"))
+
+        # 4. Explicit Status: blocked written by executor still skips verifier
+        stop_file.write_text("Status: blocked\nNeed credentials.\n", encoding="utf-8")
+        self.assertEqual(loop.should_verify_stop(stop_file, stop_guard_blocks=0, executor_stop_writes=1), (False, "status_blocked"))
+
+        # 5. End-to-end hook journal tracking: Write to STOP.md records executor_stop_writes,
+        #    and trailing Bash is still blocked (stop_guard_blocks=1) without bypassing verification
+        stop_file.unlink()
+        self._activate_env()
+        hook.handle("claude", {"hook_event_name": "UserPromptSubmit"})
+        code, out, err = hook.handle("claude", {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(stop_file)},
+        })
+        self.assertEqual((code, out, err), (0, None, None))
+        stop_file.write_text("Finished.\n", encoding="utf-8")
+        code, out, _ = hook.handle("claude", {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "git status"},
+        })
+        self.assertEqual(code, 0)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        stats = json.loads((self.journal / "stats.json").read_text(encoding="utf-8"))
+        self.assertEqual(stats["executor_stop_writes"], 1)
+        self.assertEqual(stats["stop_guard_blocks"], 1)
+        self.assertEqual(
+            loop.should_verify_stop(stop_file, stats["stop_guard_blocks"], stats["executor_stop_writes"]),
+            (True, "claimed_done"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

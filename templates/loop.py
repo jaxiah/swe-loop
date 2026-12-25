@@ -437,10 +437,12 @@ def resolve_verify_protocol(task: Path, shared_dir: Path) -> Path | None:
     return None
 
 
-def should_verify_stop(stop_file: Path, stop_guard_blocks: int) -> tuple[bool, str]:
-    """Fail-closed classification: verify only executor-claimed completions."""
-    if stop_guard_blocks > 0:
-        return False, "external_stop"
+def should_verify_stop(
+    stop_file: Path,
+    stop_guard_blocks: int,
+    executor_stop_writes: int = 0,
+) -> tuple[bool, str]:
+    """Fail-closed classification: verify executor-claimed completions, never skip Status: done."""
     try:
         text = stop_file.read_text(encoding="utf-8", errors="replace")[:2048]
     except OSError:
@@ -458,6 +460,8 @@ def should_verify_stop(stop_file: Path, stop_guard_blocks: int) -> tuple[bool, s
                 return False, f"status_{status}"
             if status in ("done", "complete", "completed", "ready"):
                 return True, "status_done"
+    if stop_guard_blocks > 0 and executor_stop_writes == 0:
+        return False, "external_stop"
     return True, "claimed_done"
 
 
@@ -533,6 +537,7 @@ def handle_claimed_stop(
     verifier_backend_args: list[str],
     iter_timeout: int | None,
     stop_guard_blocks: int,
+    executor_stop_writes: int,
     stop_rejects: int,
     entry: dict[str, object],
     status_path: Path,
@@ -543,7 +548,7 @@ def handle_claimed_stop(
         write_ledger(ledger_path, entry)
         return StopAction("continue"), stop_rejects
 
-    do_verify, stop_kind = should_verify_stop(stop_file, stop_guard_blocks)
+    do_verify, stop_kind = should_verify_stop(stop_file, stop_guard_blocks, executor_stop_writes)
     if not do_verify:
         eprint(f"[swe-loop] verify skipped invocation={invocation}/{budget} reason={stop_kind}")
         entry["reason"] = "stop_file"
@@ -792,6 +797,7 @@ def main() -> int:
                     executable, family, shorthand, executor_backend_args, prompt_text
                 )
                 stop_guard_blocks = 0
+                executor_stop_writes = 0
                 try:
                     run_res = run_agent_subprocess(
                         cmd,
@@ -820,6 +826,8 @@ def main() -> int:
                             entry[stat_key] = val
                     if isinstance(stats.get("stop_guard_blocks"), int):
                         stop_guard_blocks = stats["stop_guard_blocks"]
+                    if isinstance(stats.get("executor_stop_writes"), int):
+                        executor_stop_writes = stats["executor_stop_writes"]
                 finally:
                     shutil.rmtree(journal_dir, ignore_errors=True)
 
@@ -850,7 +858,9 @@ def main() -> int:
                         checkout=checkout, stop_file=stop_file, ledger_path=ledger_path,
                         executable=executable, family=family, shorthand=shorthand,
                         verifier_backend_args=verifier_backend_args, iter_timeout=iter_timeout,
-                        stop_guard_blocks=stop_guard_blocks, stop_rejects=stop_rejects, entry=entry,
+                        stop_guard_blocks=stop_guard_blocks,
+                        executor_stop_writes=executor_stop_writes,
+                        stop_rejects=stop_rejects, entry=entry,
                         status_path=status_path,
                     )
                     if action.feedback is not None:
