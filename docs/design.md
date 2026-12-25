@@ -51,7 +51,7 @@ See [README.md](../README.md) for repository layout, `.swe-loop/` tree, CLI shor
 | `instructions/` | Human/Planner write; agents read | Authorized goal (`01-goal.md`) and numbered async follow-ups (`02-...`) |
 | `progress/` | Executor appends | Concise per-session factual handoff checkpoints (revision, verified cases, open gaps, replay cmd) |
 | `notes/` | Executor writes (optional) | Short reusable findings (root causes, invariants, verification tips) so later sessions skip re-investigation |
-| `logs/` | `loop.py` / disposable | Auto-created runtime outputs (`verify-*.md`, `rejected-stop-*.md`, `.runner.lock`) and raw temp logs |
+| `logs/` | `loop.py` / disposable | Auto-created runtime outputs (`verify-*.md`, `rejected-stop-*.md`, `status.json`, `.runner.lock`) and raw temp logs |
 | `check.{py,sh,ps1}` | Human/Planner (optional) | Protected acceptance script run by executor and verifier as a tool |
 | `ledger.jsonl` | `loop.py` (auto) | Immediate-flush per-invocation objective record (exit, duration, hook counters, check/verifier outcomes) |
 | `STOP.md` | Executor or Human | Park/stop marker (`Status: done`, `Status: blocked` with options/evidence, or human pause) |
@@ -76,7 +76,7 @@ flowchart TD
 
 Key execution mechanics:
 
-- **Process & `stdin` hygiene**: `loop.py` passes `stdin=DEVNULL` whenever a child needs no stdin (preventing hangs when launched from non-TTY pipes) and feeds Windows `.cmd`/`.bat` prompts via a temporary file so large prompts never deadlock on pipe buffers. `SIGINT`/`SIGTERM` tears down the child process tree and records `reason=interrupted`.
+- **Process, `stdin`, & liveness hygiene**: `loop.py` passes `stdin=DEVNULL` whenever a child needs no stdin (preventing hangs when launched from non-TTY pipes), feeds Windows `.cmd`/`.bat` prompts via a temporary file so large prompts never deadlock on pipe buffers, updates `logs/status.json` at every phase transition with 5-minute stderr heartbeats during silent runs, and tears down child process trees on `SIGINT`/`SIGTERM` (`reason=interrupted`).
 - **Execution guardrails (executor only)**: `hook.py` protects human/Planner-owned files (including `verify.md`), blocks `git push`/`merge`/`reset --hard`, blocks new shell commands once `STOP.md` exists, surfaces changed `instructions/`/`STOP.md` on tool returns, and nudges once on `Stop` if code changed without updating `progress/`.
 - **Stop-boundary verifier (`.swe-loop/verify.md`)**: active automatically whenever `verify.md` is present (omit `verify.md` to skip). It never runs on pre-existing `STOP.md`, `Status: blocked` / human pauses, or mid-run external stops (`stop_guard_blocks > 0`). It runs with the same backend/model as the executor, with executor hooks bypassed (`SWE_LOOP_HOOK_BYPASS=1` and no temporary Claude `--settings`), writing `VERDICT: ACCEPT | REJECT | ESCALATE` to `logs/verify-*.md`. Up to 2 rejections archive `STOP.md` to `logs/rejected-stop-*.md` and pass feedback into the next iteration; any `ESCALATE`, verifier error, timeout, missing verdict, or tracked worktree modification fails closed with `STOP.md` intact.
 

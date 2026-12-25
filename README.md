@@ -43,7 +43,7 @@ swe-loop/
     ├── check.{py,sh,ps1}       # Optional runnable acceptance script (used by executor & verifier, protected by hook.py)
     ├── STOP.md                 # Present when stopped/parked (Status: done | Status: blocked | human pause)
     ├── ledger.jsonl            # Auto-written per-invocation record
-    └── logs/                   # Auto-created runtime logs (verify-*.md, rejected-stop-*.md, .runner.lock)
+    └── logs/                   # Auto-created runtime logs (verify-*.md, rejected-stop-*.md, status.json, .runner.lock)
 ```
 
 ## Start with a Planner
@@ -88,12 +88,12 @@ Recognized backends (`codex`, `claude`, `copilot`, plus hyphenated prefixes like
 | Claude Code | `-p` | `--model MODEL` | `--effort EFFORT` |
 | GitHub Copilot CLI | `-p` | `--model MODEL` | `--reasoning-effort EFFORT` |
 
-Use `-` in the model slot to set only effort; put `--yolo` immediately after `codex` (`--yolo`) or `claude` (`--dangerously-skip-permissions`; unsupported on `copilot`); pass extra flags after `--`, or use `AGENT --raw ARG ...`. Windows `.cmd`/`.bat` wrappers receive prompts via a temporary file on UTF-8 stdin; other invocations receive `DEVNULL` stdin so non-TTY pipes never hang.
+Use `-` (or `default` in PowerShell, where `-File` rejects a standalone `-`) in the model slot to set only effort; put `--yolo` immediately after `codex` (`--yolo`) or `claude` (`--dangerously-skip-permissions`; unsupported on `copilot`); pass extra flags after `--`, or use `AGENT --raw ARG ...`. Windows `.cmd`/`.bat` wrappers receive prompts via a temporary file on UTF-8 stdin; other invocations receive `DEVNULL` stdin so non-TTY pipes never hang.
 
 ## Automatic guardrails (zero user environment variables)
 
 - **Stop Verifier**: active whenever `.swe-loop/verify.md` (or `<task>/verify.md`) exists. Runs a fresh same-model verifier (with executor hooks bypassed) on executor-claimed completion `STOP.md` files to run project/task checks and audit diffs; `REJECT` archives `STOP.md` to `logs/rejected-stop-*.md` and continues within `N` (max 2 rejections); `ACCEPT`, `ESCALATE`, `Status: blocked`, human pauses, or verifier failures park fail-closed.
-- **Hooks & locking**: `.swe-loop/hook.py` is auto-wired for Claude Code executor runs (and initialized per project for Codex/Copilot); `loop.py` acquires `<task>/logs/.runner.lock`, flushes `ledger.jsonl` after every invocation, and cleans up child process trees on `SIGINT`/`SIGTERM` (`reason=interrupted`).
+- **Hooks, locking & liveness**: `.swe-loop/hook.py` is auto-wired for Claude Code executor runs (and initialized per project for Codex/Copilot); `loop.py` acquires `<task>/logs/.runner.lock`, tracks live phase/tool counts in `logs/status.json` (plus periodic 5-minute heartbeats on silent runs), flushes `ledger.jsonl` after every invocation, and cleans up child process trees on `SIGINT`/`SIGTERM` (`reason=interrupted`).
 
 ## Tests
 

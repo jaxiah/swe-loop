@@ -341,8 +341,13 @@ class UnifiedHookTests(unittest.TestCase):
         real_popen = subprocess.Popen
 
         class InterruptingPopen(real_popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._interrupted_once = False
+
             def wait(self, *args, **kwargs):
-                if kwargs.get("timeout") is None:
+                if not self._interrupted_once:
+                    self._interrupted_once = True
                     time.sleep(0.1)
                     raise KeyboardInterrupt()
                 return super().wait(*args, **kwargs)
@@ -678,6 +683,35 @@ class UnifiedHookTests(unittest.TestCase):
             {"role": "executor", "has_settings": True},
             {"role": "verifier", "has_settings": False},
         ])
+        status = json.loads((self.task / "logs" / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual(status["state"], "finished")
+        self.assertEqual(status["reason"], "verified_done")
+
+    def test_default_model_placeholder_and_heartbeat_status(self) -> None:
+        # `default` behaves identically to `-` in the model slot (PowerShell-safe)
+        self.assertEqual(
+            loop.parse_backend_args("claude", ["--yolo", "default", "high"]),
+            ("claude", True, False, ["--dangerously-skip-permissions", "--effort", "high", "-p"]),
+        )
+        self.assertEqual(
+            loop.parse_backend_args("codex", ["default", "medium"]),
+            ("codex", True, False, ["exec", "-c", "model_reasoning_effort=medium"]),
+        )
+
+        # Heartbeat callback fires during long silent waits without triggering timeout
+        beats: list[int] = []
+        res = loop.run_agent_subprocess(
+            [sys.executable, "-c", "import time; time.sleep(0.35)"],
+            self.checkout,
+            dict(os.environ),
+            stdin_bytes=None,
+            timeout_s=5,
+            heartbeat_s=0.1,
+            heartbeat_cb=beats.append,
+        )
+        self.assertEqual(res.exit_code, 0)
+        self.assertFalse(res.timed_out)
+        self.assertGreaterEqual(len(beats), 1)
 
 
 if __name__ == "__main__":

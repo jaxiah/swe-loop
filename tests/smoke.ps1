@@ -187,6 +187,7 @@ ConvertTo-Json -InputObject (@(`$MyInvocation.MyCommand.Name) + `$args) -Compres
     Test-Adapter 'team-claude.ps1' @('--yolo','deepseek-flash[1m]','high') @(
         '--dangerously-skip-permissions','--model','deepseek-flash[1m]','--effort','high','-p')
     Test-Adapter 'team-codex.ps1' @('--yolo') @('exec','--yolo')
+    Test-Adapter 'team-claude.ps1' @('--yolo','default','high') @('--dangerously-skip-permissions','--effort','high','-p')
     Test-Adapter 'team-copilot.ps1' @('-','xhigh') @('--reasoning-effort','xhigh','-p')
     Test-Adapter 'codex.ps1' @() @('exec')
     $nativeArgs = @('literal "quoted text" with trailing \', '', '-')
